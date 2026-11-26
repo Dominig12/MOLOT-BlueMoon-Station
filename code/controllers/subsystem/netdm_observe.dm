@@ -244,6 +244,8 @@ SUBSYSTEM_DEF(netdm_observe)
 	apc_states.Cut()
 	next_apc_state_check = 0
 	services?.reset_session()
+	// NETRUN hosts belong to the Host session too: stale ids and generations must not survive it.
+	netrun?.reset_session()
 	// P13: the Host session owns the network population: a new session seeds it again.
 	life_seeded = FALSE
 	life_waiting = FALSE
@@ -734,7 +736,9 @@ SUBSYSTEM_DEF(netdm_observe)
 			phase = "begin"
 		if("begin")
 			var/count = length(map_export.facts)
-			var/chunks = CEILING(count / NETDM_OBSERVE_BATCH, 1)
+			// The Host requires chunkCount == 0 exactly when factCount == 0: an empty map must declare
+			// zero chunks, not one empty one, or the declaration is refused and the scan retries forever.
+			var/chunks = count ? CEILING(count / NETDM_OBSERVE_BATCH, 1) : 0
 			var/request_id = published \
 				? bridge.area_update_begin(snapshot_id, update_id, chunks, count, num2text(fact_sequence + 1, 16)) \
 				: bridge.snapshot_begin(snapshot_id, chunks, count, sequence_text(), "apc_map")

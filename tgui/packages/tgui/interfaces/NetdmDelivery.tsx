@@ -3,7 +3,8 @@ import { DeviceEntry } from './NetdmDeviceState';
 
 type Delivery = NonNullable<DeviceEntry['delivery']>;
 
-const DELIVERY_LABELS: Record<Delivery['state'], [string, string]> = {
+// The wire enum may grow on the Host before the client knows the new value, so the lookup is open.
+const DELIVERY_LABELS: Record<string, [string, string] | undefined> = {
   queued: ['В очереди', 'label'],
   applied: ['Устройство приняло команду', 'teal'],
   delivered: ['Ответ получен', 'good'],
@@ -11,9 +12,11 @@ const DELIVERY_LABELS: Record<Delivery['state'], [string, string]> = {
   not_delivered: ['Команда не доставлена', 'bad'],
   unknown: ['Исход неизвестен', 'average'],
 };
+const DELIVERY_FALLBACK: [string, string] = ['Исход неизвестен', 'average'];
 
 export const DeliveryStatus = ({ delivery }: { delivery: Delivery }) => {
-  const [label, color] = DELIVERY_LABELS[delivery.state];
+  // An unrecognised state must render as "unknown" instead of crashing on an undefined entry.
+  const [label, color] = DELIVERY_LABELS[delivery.state] ?? DELIVERY_FALLBACK;
   return (
     <Box color={color}>
       {label}

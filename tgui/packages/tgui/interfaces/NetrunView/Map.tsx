@@ -254,6 +254,3 @@ export const NetrunMap = ({
     </Box>
   );
 };
-
-/** The layer switches alone, for a compact map or a legend in another tab. */
-export const NetrunMapLayers = LayerSwitch;

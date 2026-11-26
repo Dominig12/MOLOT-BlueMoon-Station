@@ -17,6 +17,9 @@
 #define NETRUN_DECLARE_BATCH 8
 #define NETRUN_DECLARE_BACKOFF (2 SECONDS)
 #define NETRUN_DECLARE_ATTEMPTS 5
+/// A declaration whose answer never comes must not hold its slot forever: bind replies are lost with a
+/// session reset, and the in-flight budget would otherwise stay full for the rest of the round.
+#define NETRUN_DECLARE_TIMEOUT (20 SECONDS)
 
 /datum/netrun_adapter
 	/// "instance" -> host id declared for it in this round; 0 while a declaration is in flight.
@@ -27,6 +30,11 @@
 	var/list/wanted = list()
 	/// Declarations sent but not yet answered, bounded: a busy round must not queue forever.
 	var/pending = 0
+	/// "instance" -> list("deadline", "epoch") of the declaration in flight. A late or lost answer is
+	/// told apart from the current one by its epoch, and a deadline past its time is written off.
+	var/list/outstanding = list()
+	/// Serial of the declaration in flight: a reply only counts for the attempt that is current.
+	var/declare_serial = 0
 	/// When the next attempt may run; a failed attempt backs off instead of spinning.
 	var/next_try = 0
 	/// Upper bound of declarations per round, matching the Host's endpoint budget.
@@ -82,6 +90,8 @@
 		entry["tries"]++
 		pending++
 		hosts[instance] = 0
+		declare_serial++
+		outstanding[instance] = list("deadline" = REALTIMEOFDAY + NETRUN_DECLARE_TIMEOUT, "epoch" = declare_serial)
 		var/list/payload = list(
 			"name" = netrun_host_name(instance),
 			"class" = netrun_host_class(entry["type"]),
@@ -98,11 +108,12 @@
 		payload["maxPresences"] = posture["maxPresences"]
 		if(!isnull(entry["node"]))
 			payload["node"] = entry["node"]
-		var/accepted = lane.control("netrun_host", payload, CALLBACK(src, PROC_REF(on_host_declared), instance))
+		var/accepted = lane.control("netrun_host", payload, CALLBACK(src, PROC_REF(on_host_declared), instance, declare_serial))
 		if(!accepted)
 			// The channel did not take it at all: keep the queue moving and try again later.
 			pending--
 			hosts -= instance
+			outstanding -= instance
 			entry["tries"]--
 			break
 		sent++
@@ -112,9 +123,46 @@
 
 /// Called from the subsystem fire: retries whatever is still waiting for a session or a lost answer.
 /datum/netrun_adapter/proc/tick()
+	expire_declarations()
 	declare()
 
-/datum/netrun_adapter/proc/on_host_declared(instance, list/reply)
+/**
+ * Writes off declarations whose answer did not come in NETRUN_DECLARE_TIMEOUT. The slot is freed and the
+ * host is declared again within its attempt budget, instead of the queue staying full until the round ends.
+ */
+/datum/netrun_adapter/proc/expire_declarations()
+	for(var/instance in outstanding.Copy())
+		var/list/entry = outstanding[instance]
+		if(REALTIMEOFDAY < entry["deadline"])
+			continue
+		outstanding -= instance
+		pending = max(0, pending - 1)
+		hosts -= instance
+		var/list/queued = wanted[instance]
+		if(islist(queued) && queued["tries"] >= NETRUN_DECLARE_ATTEMPTS)
+			wanted -= instance
+		else
+			next_try = 0
+
+/**
+ * A new Host session invalidates every id and every answer in flight: the hosts and devices this world
+ * knew are gone, and a callback of the old session must not mark the new one. The services register and
+ * declare their hosts again once the lane restores them in the new session.
+ */
+/datum/netrun_adapter/proc/reset_session()
+	hosts.Cut()
+	confirmed.Cut()
+	wanted.Cut()
+	devices.Cut()
+	outstanding.Cut()
+	pending = 0
+	next_try = 0
+
+/datum/netrun_adapter/proc/on_host_declared(instance, declared_epoch, list/reply)
+	var/list/in_flight = outstanding[instance]
+	if(!islist(in_flight) || in_flight["epoch"] != declared_epoch)
+		return // A written-off attempt: its slot was freed and another declaration may be in flight already.
+	outstanding -= instance
 	pending = max(0, pending - 1)
 	if(!islist(reply) || !reply["ok"])
 		hosts -= instance
@@ -201,3 +249,4 @@
 #undef NETRUN_DECLARE_BATCH
 #undef NETRUN_DECLARE_BACKOFF
 #undef NETRUN_DECLARE_ATTEMPTS
+#undef NETRUN_DECLARE_TIMEOUT

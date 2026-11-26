@@ -43,8 +43,8 @@ const ActionField = ({
   const optionLabel = (option: string) => guide?.labels?.[option]
     ?? (field.type === 'boolean' ? option === 'true' ? 'Да' : 'Нет' : option);
   return (
-    <div className="NetdmHome__formField">
-      <label className="NetdmHome__formLabel" htmlFor={id}>
+    <div className="NetdmServiceExplorer__formField">
+      <label className="NetdmServiceExplorer__formLabel" htmlFor={id}>
         {label}{field.required && <span aria-hidden="true"> *</span>}
       </label>
       {options ? (
@@ -67,7 +67,7 @@ const ActionField = ({
           onChange={event => onChange(event.currentTarget.value)}
         />
       )}
-      {!!description && <small id={`${id}-hint`} className="NetdmHome__fieldHint">{description}</small>}
+      {!!description && <small id={`${id}-hint`} className="NetdmServiceExplorer__fieldHint">{description}</small>}
       {!!value && !!error && <Box color="bad">{error}</Box>}
     </div>
   );
@@ -91,7 +91,7 @@ const ActionResult = ({ entry, entries, onCommand }: {
     const resultLine = /^[1-9][0-9]{0,18}$/.test(operation) ? `result ${operation}` : null;
     const reply = resultLine ? latestApiReply(entries, resultLine) : undefined;
     return (
-      <div className="NetdmHome__actionResult" role="status">
+      <div className="NetdmServiceExplorer__actionResult" role="status">
         <DeliveryStatus delivery={entry.delivery} />
         {entry.delivery.state === 'delivered' && resultLine && (
           <Button icon="list-alt" disabled={!!reply?.pending} onClick={() => onCommand(resultLine)}>
@@ -109,7 +109,7 @@ const ActionResult = ({ entry, entries, onCommand }: {
     );
   }
   return (
-    <div className="NetdmHome__actionResult" role="status">
+    <div className="NetdmServiceExplorer__actionResult" role="status">
       {started ? 'Запрос отправляется по сети…'
         : sent ? 'Сеть приняла запрос. Это ещё не подтверждение исполнения.'
           : failed ? `Запрос отклонён: ${status || 'нет ответа'}`
@@ -159,33 +159,33 @@ export const NetdmServiceActions = ({ instance, type, entries, onCommand, disabl
   };
 
   return (
-    <div className="NetdmHome__actionsSection">
+    <div className="NetdmServiceExplorer__actionsSection">
       <Button icon={open ? 'chevron-up' : 'sliders-h'}
         content={open ? 'Скрыть действия' : 'Доступные действия'}
         onClick={toggle} />
       {open && (
-        <div className="NetdmHome__actionsExplorer">
-          <div className="NetdmHome__sectionLabel">КОМАНДЫ УСТРОЙСТВА</div>
+        <div className="NetdmServiceExplorer__actionsExplorer">
+          <div className="NetdmServiceExplorer__sectionLabel">КОМАНДЫ УСТРОЙСТВА</div>
           {disabled && !catalogue ? (
-            <div className="NetdmHome__minor">
+            <div className="NetdmServiceExplorer__minor">
               Сервис недоступен или присутствие неактивно. Запрос команд не отправлялся.
             </div>
           ) : !catalogue || catalogue.pending ? (
-            <div className="NetdmHome__minor">Запрашиваем список команд через сеть…</div>
+            <div className="NetdmServiceExplorer__minor">Запрашиваем список команд через сеть…</div>
           ) : catalogue.status !== 'ok' ? (
             <NoticeBox warning>
               Список действий пока недоступен.
               <Button icon="redo" content="Повторить" onClick={() => onCommand(catalogueLine)} />
             </NoticeBox>
           ) : actions.length === 0 && workflows.size === 0 ? (
-            <div className="NetdmHome__minor">Для этого сервиса нет доступных команд в каталоге.</div>
+            <div className="NetdmServiceExplorer__minor">Для этого сервиса нет доступных команд в каталоге.</div>
           ) : (
             <>
               <Box mt={0.5}>
                 <Button icon="sync" disabled={disabled} content="Обновить список"
                   onClick={() => onCommand(catalogueLine)} />
               </Box>
-              <div className="NetdmHome__actionChoices">
+              <div className="NetdmServiceExplorer__actionChoices">
                 {actions.map(action => (
                   <Button key={action.command} content={actionLabel(action.command)}
                     selected={selected === action.command}
@@ -194,15 +194,15 @@ export const NetdmServiceActions = ({ instance, type, entries, onCommand, disabl
                 ))}
               </div>
               {[...workflows].map(workflow => (
-                <div key={workflow} className="NetdmHome__minor">{workflow}</div>
+                <div key={workflow} className="NetdmServiceExplorer__minor">{workflow}</div>
               ))}
               {!!chosen && (
-                <div className="NetdmHome__actionForm">
-                  <div className="NetdmHome__sectionLabel">
+                <div className="NetdmServiceExplorer__actionForm">
+                  <div className="NetdmServiceExplorer__sectionLabel">
                     {actionLabel(chosen.command)} · {chosen.command}
                   </div>
                   {!schema || schema.pending ? (
-                    <div className="NetdmHome__minor">Получаем параметры команды…</div>
+                    <div className="NetdmServiceExplorer__minor">Получаем параметры команды…</div>
                   ) : schema.status !== 'ok' ? (
                     <NoticeBox warning>Не удалось получить параметры. Команда не отправлена.</NoticeBox>
                   ) : (
@@ -215,7 +215,7 @@ export const NetdmServiceActions = ({ instance, type, entries, onCommand, disabl
                           }))} />
                       ))}
                       {fields.length === 0 && (
-                        <div className="NetdmHome__minor">Для этой команды не нужны параметры.</div>
+                        <div className="NetdmServiceExplorer__minor">Для этой команды не нужны параметры.</div>
                       )}
                       {isReadAction(chosen.command) ? (
                         <Button icon="search" content="Отправить запрос"

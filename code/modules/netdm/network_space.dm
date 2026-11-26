@@ -140,7 +140,7 @@
 	if(!instance)
 		return null
 	netrun = new /datum/netrun_client(user)
-	netrun.bind_device(lane, node, instance)
+	netrun.bind_device(lane, device, node, instance)
 	// Holding the console is the credential: the same rights the PDA path hands out (SEC-001, physical).
 	adapter.grant_operator(lane, netrun.principal, instance)
 	return netrun

@@ -121,9 +121,9 @@
 // ---- Sender ----------------------------------------------------------------------------------
 
 /**
- * The legacy send built its tablet signal. Returns "legacy" for a compatibility exception (telecomms
- * carries it), "sent" when it left for a server, "failed" when it cannot leave: the legacy send then
- * reports the server not responding, or a silicon or debug bypass delivers it directly.
+ * The legacy send built its tablet signal. Returns "sent" when the message left for a server, "failed"
+ * when it cannot leave: no server, an ineligible message or a full lane. There is no telecomms fallback,
+ * so a failed message is reported to its sender instead of being delivered by the legacy path.
  */
 /datum/netdm_messenger_shadow/proc/relay(datum/signal/subspace/messaging/tablet_message/signal)
 	var/id = signal.data["netdm_id"]

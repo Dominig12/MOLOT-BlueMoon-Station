@@ -245,7 +245,8 @@ const BREAK_TEXT: Record<NonNullable<Presence['breakKind']>, string> = {
   endpoint: 'Узел перестал отвечать',
 };
 
-const WATCH_STATUS = {
+// The wire enum may grow on the Host before the client knows the new value, so the lookup is open.
+const WATCH_STATUS: Record<string, { text: string; color: string } | undefined> = {
   waiting: { text: 'Ожидание замера', color: 'label' },
   clear: { text: 'В норме', color: 'good' },
   warning: { text: 'Отклонение', color: 'average' },
@@ -254,6 +255,7 @@ const WATCH_STATUS = {
   offline: { text: 'Нет связи', color: 'bad' },
   paused: { text: 'Наблюдение приостановлено', color: 'label' },
 };
+const WATCH_STATUS_FALLBACK = { text: 'Состояние наблюдения не распознано', color: 'label' };
 
 const MACHINE_STATUS = {
   sending: { text: 'Передаём команду…', color: 'label' },
@@ -650,7 +652,8 @@ const NearbyMovementPanel = (props: {
 
 const AlarmWatchPanel = (props: { watch: AlarmWatch; onSelect: () => void; onStop: () => void }) => {
   const { watch, onSelect, onStop } = props;
-  const { text, color } = WATCH_STATUS[watch.state];
+  // An unrecognised state must render as a neutral notice instead of crashing on an undefined entry.
+  const { text, color } = WATCH_STATUS[watch.state] ?? WATCH_STATUS_FALLBACK;
   return (
     <Section
       title="Наблюдение за атмосферой"
@@ -811,11 +814,11 @@ const FallbackList = (props: { view: View; reason: string; otherPresences?: Node
             <Table.Cell>{node.x}, {node.y}</Table.Cell>
             <Table.Cell>{node.flags & FLAG_UNPOWERED ? 'устарело' : 'свежее'}</Table.Cell>
             <Table.Cell>
-            <Table.Cell>
               {props.activity?.[node.id] ? `Активность: ${props.activity[node.id]}` : null}
               {props.agents?.some(agent => agent.node === node.id) ? " ◆ агент" : null}
               {props.operators?.some(operator => operator.node === node.id) ? " ◉ оператор" : null}
             </Table.Cell>
+            <Table.Cell>
               {otherPresences[node.id] > 0 && (
                 <Box color={OTHER_PRESENCE_COLOR}>Чужие присутствия: {otherPresences[node.id]}</Box>
               )}

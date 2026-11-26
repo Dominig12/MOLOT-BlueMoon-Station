@@ -37,7 +37,7 @@
 
 	var/mob/operator = allocate(/mob)
 	var/datum/netrun_client/window = new(operator)
-	window.bind_device(lane, device_node, instance)
+	window.bind_device(lane, null, device_node, instance)
 	TEST_ASSERT(adapter.grant_operator(lane, window.principal, instance),
 		"The operator is granted the rights of its device.")
 

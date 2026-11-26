@@ -673,7 +673,7 @@ export const NetrunContent = ({
             {data.error ? (
               <NoticeBox danger>{data.error}</NoticeBox>
             ) : (
-              !panel && <NoticeBox info>Нет данных: сеть ещё не отвечает.</NoticeBox>
+              !panel && <NoticeBox info>Нет данных: окно не привязано к терминалу или устройству.</NoticeBox>
             )}
             {data.notice && <NoticeBox info>{data.notice}</NoticeBox>}
           </Stack.Item>

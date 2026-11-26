@@ -3,9 +3,6 @@
 // A standalone BYOND DM adapter for the classic call_ext() string ABI.
 // Include in a .dme; the x86 bridge must be trusted by DreamDaemon.
 // Ordinary calls only access bounded local queues. stop() joins the worker.
-#ifndef NETDM_DLL
-#define NETDM_DLL "netdm_byond.dll"
-#endif
 
 /datum/netdm_bridge
     var/serial = 0

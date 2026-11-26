@@ -9,13 +9,14 @@
 /**
  * atmos.telemetry (P4).
  *
- * Gas sensors keep reporting over the legacy radio frequency, and the atmos consoles keep showing
- * those reports. Every report is also published as atmos.sample by the sensor's service instance;
- * a console subscribes to the instances of the sensors in its list and asks each for a snapshot.
- * The console screen does not change: this pilot measures the delivery path itself — which reports
- * reached a console over netDM, how long that took, and what could not be published at all.
+ * Gas sensor reports travel over netDM only: the sensor no longer broadcasts them over the radio, and a
+ * console's display is updated by the subscribed service delivery, not by a radio frame. Every report is
+ * published as atmos.sample by the sensor's service instance; a console subscribes to the instances of
+ * the sensors in its list and asks each for a snapshot. The console screen does not change: this pilot
+ * measures the delivery path itself — which reports reached a console over netDM, how long that took,
+ * and what could not be published at all.
  *
- * The instance name joins the frequency and the id_tag, the same pair that links them on the radio.
+ * The instance name joins the frequency and the id_tag, the pair that used to link them on the radio.
  */
 /datum/netdm_telemetry_shadow
 	parent_type = /datum/netdm_integration

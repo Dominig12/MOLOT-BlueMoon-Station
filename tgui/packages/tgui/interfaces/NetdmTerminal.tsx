@@ -89,7 +89,7 @@ const helpLine = (topic: string) => topic ? `help ${topic}` : 'help';
 const valueOf = (fields: Field[], name: string) => fields.find(field => field.name === name)?.value;
 
 /** Column names in the order the records first name them. */
-export const columnsOf = (records: Field[][]): string[] => {
+const columnsOf = (records: Field[][]): string[] => {
   const names: string[] = [];
   for (const record of records) {
     for (const field of record) {

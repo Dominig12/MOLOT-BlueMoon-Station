@@ -29,16 +29,23 @@
 	var/next_poll = 0
 	/// Service instance of the device this window was opened from, when there is one.
 	var/device_instance
+	/// The physical device the window was opened from; null for the admin debug console.
+	var/datum/weakref/device_ref
+	/// The client that opened the window: a reconnect or a logout closes it instead of leaving it behind.
+	var/client/owner_client
 	/// Network identity the actions travel as; null until the device is on the network.
 	var/endpoint_id
 	var/endpoint_generation = 0
 
 /datum/netrun_client/New(mob/user)
 	owner = user
+	owner_client = user?.client
 	principal = netrun_principal_of(user)
 
 /datum/netrun_client/Destroy()
 	owner = null
+	owner_client = null
+	device_ref = null
 	panel = null
 	return ..()
 
@@ -49,8 +56,31 @@
 		return "observer"
 	return copytext(name, 1, 64)
 
+/// The device atom is the UI host: the stock hands/device checks then work on the object the player uses.
+/datum/netrun_client/ui_host(mob/user)
+	return device_ref?.resolve() || src
+
 /datum/netrun_client/ui_state(mob/user)
-	return GLOB.admin_state
+	// A window opened from a device belongs to the operator holding that device; the debug console is an
+	// admin tool and keeps the admin state.
+	return device_ref ? GLOB.hands_state : GLOB.admin_state
+
+/datum/netrun_client/ui_status(mob/user, datum/ui_state/state)
+	if(device_ref)
+		return can_use_device(user) ? UI_INTERACTIVE : UI_CLOSE
+	return ..()
+
+/// TRUE while the operator who opened this window is still able to use the device in its hands.
+/datum/netrun_client/proc/can_use_device(mob/user)
+	if(QDELETED(src) || !istype(user, /mob/living) || user != owner)
+		return FALSE
+	var/mob/living/living = user
+	if(!owner_client || living.client != owner_client)
+		return FALSE
+	if(living.stat || living.incapacitated() || !(living.mobility_flags & MOBILITY_UI))
+		return FALSE
+	var/atom/device = device_ref?.resolve()
+	return device && !QDELETED(device) && living.is_holding(device)
 
 /datum/netrun_client/ui_interact(mob/user, datum/tgui/ui)
 	ui = SStgui.try_update_ui(user, src, ui)
@@ -381,7 +411,9 @@
 	return adapter.host_of(device_instance)
 
 /// Binds the window to the device it was opened from and to the operator's network identity.
-/datum/netrun_client/proc/bind_device(datum/netdm_service_lane/lane, datum/node, instance)
+/datum/netrun_client/proc/bind_device(datum/netdm_service_lane/lane, atom/device, datum/node, instance)
+	if(device)
+		device_ref = WEAKREF(device)
 	device_instance = instance
 	var/datum/netdm_service_endpoint/endpoint = lane?.endpoint_for(node)
 	if(endpoint)
@@ -453,6 +485,10 @@
 	set src in usr
 	if(!usr || usr.incapacitated())
 		return
+	// The window belongs to the operator holding the device: without it, nothing would open at all.
+	if(!usr.is_holding(src))
+		to_chat(usr, span_warning("Возьмите устройство в руки."))
+		return
 	var/datum/controller/subsystem/netdm_observe/network = SSnetdm_observe
 	if(!network?.observing())
 		to_chat(usr, span_warning("Сеть недоступна на этом устройстве."))
@@ -471,7 +507,7 @@
 		to_chat(usr, span_warning("Устройство не публикует сетевых сервисов."))
 		return
 	var/datum/netrun_client/window = new(usr)
-	window.bind_device(lane, node, instance)
+	window.bind_device(lane, src, node, instance)
 	var/principal = window.principal
 	adapter.grant_operator(lane, principal, instance)
 	window.ui_interact(usr)

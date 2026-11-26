@@ -71,7 +71,7 @@ const commonPrefix = (words: readonly string[]): string => {
 };
 
 /** Candidates for the token under the cursor (the line is completed from the end, like a terminal). */
-export const completionCandidates = (
+const completionCandidates = (
   line: string,
   dynamic: ShellDynamicPool = {},
   limit = 24,

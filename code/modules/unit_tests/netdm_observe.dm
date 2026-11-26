@@ -3019,7 +3019,7 @@
 
 	var/mob/operator = allocate(/mob)
 	var/datum/netrun_client/window = new(operator)
-	window.bind_device(lane, device_node, instance)
+	window.bind_device(lane, null, device_node, instance)
 	TEST_ASSERT_EQUAL(window.principal, netrun_principal_of(operator), "The window derives its principal from the operator.")
 	TEST_ASSERT(window.endpoint_id, "The window knows which endpoint speaks for it.")
 
