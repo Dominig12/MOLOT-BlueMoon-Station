@@ -18,7 +18,7 @@ import {
   View,
   ViewNode,
 } from './model';
-import { createScene, NodeActivityCounts, NodePresenceCounts, SceneAgent, SceneCancelled, SceneFilters, SceneOperator, SceneRoute, SceneSignal, TopologyScene } from './scene';
+import { createScene, NodeActivityCounts, NodePresenceCounts, SceneAgent, SceneCancelled, SceneFilters, SceneNetrunData, SceneOperator, SceneRoute, SceneSignal, TopologyScene } from './scene';
 
 
 // The scene resizes its canvas from a ResizeObserver; the browser's loop warning must not reach TGUI's crash handler.
@@ -86,6 +86,8 @@ type CanvasProps = {
   operators?: readonly SceneOperator[];
   route?: SceneRoute | null;
   signal?: SceneSignal | null;
+  /** NETRUN overlay on the same physical graph (hosts, presence, real packets). */
+  netrun?: SceneNetrunData | null;
   playerMap?: boolean;
   deviceServices?: readonly DeviceService[];
   filters: SceneFilters;
@@ -205,6 +207,7 @@ export const TopologyCanvas = (props: CanvasProps) => {
         if (current.signal) {
           created.setSignal(current.signal);
         }
+        created.setNetrun?.(current.netrun ?? null);
         if (current.focusRequest && current.focusTarget) {
           created.focusNode?.(current.focusTarget);
         }
@@ -236,6 +239,9 @@ export const TopologyCanvas = (props: CanvasProps) => {
   useEffect(() => {
     scene.current?.setSelection(props.selected);
   }, [props.selected]);
+  useEffect(() => {
+    scene.current?.setNetrun?.(props.netrun ?? null);
+  }, [props.netrun]);
   useEffect(() => {
     scene.current?.setPresence(props.presenceNode ?? null);
   }, [props.presenceNode]);

@@ -15,6 +15,7 @@ import { SHELL_COMMANDS, ShellDynamicPool, tabComplete } from './netdmShell';
 import { NetdmSpaceDock, SpaceTab } from './NetdmSpaceDock';
 import { NetdmTerminalContent, NetdmTerminalData, NetdmTerminalEvents } from './NetdmTerminal';
 import { NetrunContent } from './NetrunView';
+import { NetworkView } from './NetrunView/model';
 import {
   DEFAULT_LAYERS as NETRUN_LAYERS,
   MapLayers as NetrunLayers,
@@ -1163,6 +1164,23 @@ export const NetdmSpace = () => {
   const [netrunLayers, setNetrunLayers] = useState<NetrunLayers>(NETRUN_LAYERS);
   // The program draft is window state as well: closing the NETRUN tab must not discard the typed source.
   const [netrunDraft, setNetrunDraft] = useState(NETRUN_DEFAULT_SOURCE);
+  // NETRUN draws on the same physical map as the network window: pass the netDM knowledge view through.
+  const netrunNetwork = useMemo<NetworkView | undefined>(() => {
+    const rawNodes = data.nodes ?? [];
+    const rawEdges = data.edges ?? [];
+    if (!rawNodes.length) {
+      return undefined;
+    }
+    const z = Number(data.z) || 0;
+    const nodes = rawNodes
+      .map(row => ({ id: Number(row[0]), x: Number(row[1]), y: Number(row[2]), z }))
+      .filter(node => !!node.id);
+    const shown = new Set(nodes.map(node => String(node.id)));
+    const edges = rawEdges
+      .map(row => [Number(row[0]), Number(row[1])] as [number, number])
+      .filter(([a, b]) => shown.has(String(a)) && shown.has(String(b)));
+    return { levels: [z], nodes, edges };
+  }, [data.nodes, data.edges, data.z]);
   const netrun = data.netrun ?? { panel: null, error: null, notice: null };
   const [chatOpening, setChatOpening] = useState<ChatOpening | null>(null);
   const [readChat, setReadChat] = useState<ChatProgress | null>(null);
@@ -1667,6 +1685,7 @@ export const NetdmSpace = () => {
                       onLayers={setNetrunLayers}
                       draft={netrunDraft}
                       onDraft={setNetrunDraft}
+                      network={netrunNetwork}
                     />
                   )}                  {sideTab === 'node' && (
                     <NodePanel

@@ -7,7 +7,7 @@
 /// An item unconfirmed for this long is drawn as stale (decision Р3 of the P12 design).
 #define NETDM_SPACE_FRESH (60 SECONDS)
 /// Items a window keeps whatever the Host sends; the Host keeps at most 512 nodes, 1024 links, 512 services.
-#define NETDM_SPACE_ITEMS 2048
+#define NETDM_SPACE_ITEMS 16384
 /// Lines of the window's action log.
 #define NETDM_SPACE_LOG 12
 /// Bounded replies for the schema-backed context panel.

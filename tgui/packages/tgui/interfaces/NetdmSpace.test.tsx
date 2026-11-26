@@ -7,18 +7,22 @@ import { NetdmSpace } from './NetdmSpace';
 
 // Keep the real screen logic, but avoid constructing a GPU renderer in jsdom.
 jest.mock('./NetdmTopology', () => ({
-  TopologyCanvas: ({ onSelect, focusRequest, focusTarget, signal, filters }: {
+  TopologyCanvas: ({ onSelect, focusRequest, focusTarget, signal, filters, netrun }: {
     onSelect: (id: string) => void;
     focusRequest: number;
     focusTarget: string | null;
     signal?: { node: string; outcome: string };
     filters?: { radio: boolean; devices: boolean };
+    netrun?: { hosts?: { host: number; name: string; hostClass: string }[] };
   }) => (
     <>
       <button type="button" onClick={() => onSelect('2')}>Выбрать удалённый узел</button>
       <span data-testid="camera-target">{focusRequest ? focusTarget : 'none'}</span>
       <span data-testid="delivery-signal">{signal ? `${signal.node}:${signal.outcome}` : 'none'}</span>
       <span data-testid="map-filters">{filters ? `${filters.radio}:${filters.devices}` : 'none'}</span>
+      {(netrun?.hosts ?? []).map(host => (
+        <span key={host.host}>{host.name || host.hostClass}</span>
+      ))}
     </>
   ),
 }));

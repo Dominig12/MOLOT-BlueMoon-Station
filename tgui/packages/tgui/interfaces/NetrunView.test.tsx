@@ -3,6 +3,25 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { NetrunWindow } from './NetrunView';
 import { Data } from './NetrunView/model';
 
+// The map is the shared Pixi canvas; a DOM stub keeps these tests on the NETRUN overlay contract and
+// exposes exactly the two interactions the window needs: node selection and host badges.
+jest.mock('./NetdmTopology', () => ({
+  TopologyCanvas: ({ view, netrun, onSelect }: any) => (
+    <div aria-label="Карта сети">
+      {[...view.nodes.keys()].map((id: string) => (
+        <button key={id} aria-label={`Узел ${id}`} onClick={() => onSelect(id)}>
+          {id}
+        </button>
+      ))}
+      {(netrun?.hosts ?? []).map((host: any) => (
+        <button key={host.host} aria-label={`Хост ${host.name || host.hostClass}`} onClick={() => onSelect(host.node)}>
+          {host.name || host.hostClass}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
 const panel = (overrides: Partial<Data['panel']> = {}) => ({
   now: 1000,
   ticks: 10,
@@ -38,6 +57,14 @@ const panel = (overrides: Partial<Data['panel']> = {}) => ({
     },
   ],
   links: [{ a: 1, b: 2, cost: 1 }],
+  network: {
+    levels: [1],
+    nodes: [
+      { id: 5, x: 10, y: 10, z: 1 },
+      { id: 6, x: 20, y: 10, z: 1 },
+    ],
+    edges: [[5, 6] as [number, number]],
+  },
   actions: [
     {
       id: 'net.inspect',

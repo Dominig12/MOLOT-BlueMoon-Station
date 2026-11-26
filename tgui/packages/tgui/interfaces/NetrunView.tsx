@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useBackend } from '../backend';
 import { Box, Button, Icon, NoticeBox, ProgressBar, Section, Stack, Table, TextArea } from '../components';
 import { Window } from '../layouts';
-import { NetrunMap } from './NetrunView/Map';
+import { NetrunNetworkMap } from './NetrunView/NetworkMap';
 import {
   ActionView,
   AgentView,
@@ -18,6 +18,7 @@ import {
   LifeView,
   MapLayers,
   NETRUN_DEFAULT_SOURCE,
+  NetworkView,
   OperationView,
   PresenceView,
   PresetView,
@@ -642,6 +643,7 @@ export const NetrunContent = ({
   onSelect,
   layers,
   onLayers,
+  network,
   draft,
   onDraft,
 }: {
@@ -653,6 +655,7 @@ export const NetrunContent = ({
   onSelect: (host: number | null) => void;
   layers: MapLayers;
   onLayers: (layers: MapLayers) => void;
+  network?: NetworkView;
   draft: string;
   onDraft: (text: string) => void;
 }) => {
@@ -692,15 +695,12 @@ export const NetrunContent = ({
           <Stack.Item grow>
             <Section fill scrollable title={TABS.find(entry => entry.key === tab)?.label}>
               {panel && tab === 'network' && (
-                <NetrunMap
-                  hosts={panel.hosts}
-                  links={panel.links}
-                  visuals={panel.visuals}
-                  packets={panel.packets}
-                  now={panel.now}
+                <NetrunNetworkMap
+                  panel={panel}
+                  network={network ?? panel.network}
+                  selected={selected}
                   layers={layers}
                   onLayers={onLayers}
-                  selected={selected}
                   onSelect={onSelect}
                 />
               )}

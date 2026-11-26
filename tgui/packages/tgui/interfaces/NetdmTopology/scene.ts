@@ -68,6 +68,36 @@ export type SceneSignal = {
   outcome: 'queued' | 'applied' | 'delivered' | 'rejected' | 'unknown';
 };
 
+/**
+ * NETRUN is an overlay over the netDM map, not a second schematic world: its hosts sit on the physical
+ * nodes the map already draws, its presence moves along the same graph, and its packets are the receipts
+ * of the transport. Nothing here is invented client-side.
+ */
+export type SceneNetrunHost = {
+  host: number;
+  node: string;
+  name: string;
+  hostClass: string;
+  level: string;
+  stale: boolean;
+  available: boolean;
+  alert?: string;
+};
+
+/** One movement of a digital presence between two nodes the observer may see. */
+export type SceneNetrunStep = { from: string; to: string; progress: number; own: boolean };
+
+/** One real transport packet between two visible nodes, aged 0..1 over its short animation window. */
+export type SceneNetrunPacket = { from: string; to: string; progress: number; failed: boolean };
+
+export type SceneNetrunData = {
+  hosts: readonly SceneNetrunHost[];
+  selected?: number | null;
+  presenceNode?: string | null;
+  moves?: readonly SceneNetrunStep[];
+  packets?: readonly SceneNetrunPacket[];
+};
+
 export interface TopologyScene {
   /** Renderer backend the client actually got: 'webgl', 'webgpu' or 'canvas'. */
   readonly backend: string;
@@ -85,6 +115,8 @@ export interface TopologyScene {
   setOperators(operators: readonly SceneOperator[] | null): void;
   setRoute(route: SceneRoute | null): void;
   setSignal(signal: SceneSignal | null): void;
+  /** The NETRUN overlay: digital hosts on their physical nodes, presence travel and real packets. */
+  setNetrun?(data: SceneNetrunData | null): void;
   setFilters(filters: SceneFilters): void;
   fit(): void;
   /** Explicitly center a known node at the current zoom, without changing network knowledge. */
@@ -161,6 +193,8 @@ class PixiTopologyScene implements TopologyScene {
   private readonly activityGraphic = new Graphics();
   private readonly radioGraphic = new Graphics();
   private readonly signalGraphic = new Graphics();
+  private readonly netrunGraphic = new Graphics();
+  private netrunData: SceneNetrunData | null = null;
   private readonly agentGraphic = new Graphics();
   private readonly operatorGraphic = new Graphics();
   private readonly labelLayer = new Container();
@@ -218,6 +252,7 @@ class PixiTopologyScene implements TopologyScene {
     world.addChild(this.operatorGraphic);
     world.addChild(this.radioGraphic);
     world.addChild(this.signalGraphic);
+    world.addChild(this.netrunGraphic);
     world.addChild(this.labelLayer);
     const canvas = app.canvas as HTMLCanvasElement;
     canvas.style.display = 'block';
@@ -323,6 +358,7 @@ class PixiTopologyScene implements TopologyScene {
     this.drawOtherPresences();
     this.drawActivity();
     this.drawSignal(performance.now());
+    this.drawNetrun();
     this.requestRender();
   }
 
@@ -432,6 +468,16 @@ class PixiTopologyScene implements TopologyScene {
     }
   }
 
+  /**
+   * Applies the NETRUN overlay. It only marks nodes the netDM map already has: a host whose physical node
+   * is not in the current view (another z-level or not known) is not drawn at all.
+   */
+  setNetrun(data: SceneNetrunData | null) {
+    this.netrunData = data;
+    this.drawNetrun();
+    this.requestRender();
+  }
+
   setFilters(filters: SceneFilters) {
     this.filters = filters;
     for (const entry of this.nodes.values()) {
@@ -446,6 +492,7 @@ class PixiTopologyScene implements TopologyScene {
     this.drawOtherPresences();
     this.drawActivity();
     this.drawSignal(performance.now());
+    this.drawNetrun();
     this.requestRender();
   }
 
@@ -714,6 +761,79 @@ class PixiTopologyScene implements TopologyScene {
     this.signalFrame = requestAnimationFrame(this.playSignal);
   };
 
+  /**
+   * NETRUN overlay on the physical graph (UI-003): a ring for every visible digital host, a marker for the
+   * observer's own presence, and short-lived dots for real transport packets and presence moves. All of it
+   * is filtered server-side first; the renderer only skips nodes that are not on the current level.
+   */
+  private drawNetrun() {
+    const graphic = this.netrunGraphic.clear();
+    const data = this.netrunData;
+    if (!data) {
+      return;
+    }
+    const pixel = 1 / this.view.scale;
+    const position = (node: string) => {
+      const entry = this.nodes.get(node);
+      return entry?.graphic.visible ? entry.graphic.position : null;
+    };
+    for (const host of data.hosts) {
+      const at = position(host.node);
+      if (!at) {
+        continue;
+      }
+      const colour = !host.available
+        ? '#8a8a8a'
+        : host.stale
+          ? '#a0823c'
+          : host.alert === 'lockdown' || host.alert === 'hostile'
+            ? '#e06c6c'
+            : host.alert === 'alert'
+              ? '#f2b24c'
+              : host.alert === 'suspicious'
+                ? '#d7c45a'
+                : '#78d9ec';
+      const selected = data.selected === host.host;
+      graphic.circle(at.x, at.y, (selected ? 22 : 18) * pixel).stroke({
+        width: (selected ? 3 : 1.5) * pixel,
+        color: colour,
+        alpha: selected ? 1 : 0.85,
+      });
+    }
+    if (data.presenceNode) {
+      const at = position(data.presenceNode);
+      if (at) {
+        graphic.circle(at.x, at.y, 25 * pixel).stroke({ width: 2 * pixel, color: '#3f9dfd', alpha: 0.9 });
+      }
+    }
+    for (const move of data.moves ?? []) {
+      const from = position(move.from);
+      const to = position(move.to);
+      if (!from || !to) {
+        continue;
+      }
+      const step = Math.min(1, Math.max(0, move.progress));
+      const colour = move.own ? '#7fd1ff' : '#f2b24c';
+      graphic.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({
+        width: 1 * pixel,
+        color: colour,
+        alpha: 0.5,
+      });
+      graphic.circle(from.x + (to.x - from.x) * step, from.y + (to.y - from.y) * step, 4 * pixel)
+        .fill({ color: colour, alpha: 0.9 });
+    }
+    for (const packet of data.packets ?? []) {
+      const from = position(packet.from);
+      const to = position(packet.to);
+      if (!from || !to) {
+        continue;
+      }
+      const step = Math.min(1, Math.max(0, packet.progress));
+      graphic.circle(from.x + (to.x - from.x) * step, from.y + (to.y - from.y) * step, 3 * pixel)
+        .fill({ color: packet.failed ? '#e06c6c' : '#9be38f', alpha: Math.max(0.2, 1 - step) });
+    }
+  }
+
   private drawSignal(now: number) {
     const signal = this.signal;
     if (!signal) {
@@ -929,6 +1049,7 @@ class PixiTopologyScene implements TopologyScene {
       this.drawLabels();
     }
     this.drawSignal(performance.now());
+    this.drawNetrun();
     this.requestRender();
   }
 

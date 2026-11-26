@@ -173,6 +173,75 @@ export type ProgramView = {
   lastOutcome: string | null;
 };
 
+/** A node of the physical network the NETRUN overlay is drawn on: real world coordinates, real z-level. */
+export type NetworkNodeView = { id: number; x: number; y: number; z: number };
+
+/**
+ * The physical map under NETRUN. It is the same netDM graph the network window draws, limited to the nodes
+ * of hosts the observer knows; the client never invents positions or links (UI-003, §15.2).
+ */
+export type NetworkView = {
+  levels: number[];
+  nodes: NetworkNodeView[];
+  edges: [number, number][];
+};
+
+import type { SceneNetrunData } from '../NetdmTopology/scene';
+
+/**
+ * The NETRUN data as the shared physical map needs it: every digital host on its own physical node, the
+ * observer's presence, real moves and real transport packets. Hosts the server did not send are not
+ * invented here; the map itself is the netDM graph, filtered server-side (UI-003).
+ */
+export function sceneNetrun(panel: Panel | null, selected: number | null): SceneNetrunData | null {
+  if (!panel) {
+    return null;
+  }
+  const nodeOf = new Map<number, string>();
+  const hosts = panel.hosts
+    .filter(host => Number(host.node) > 0)
+    .map(host => {
+      const node = String(host.node);
+      nodeOf.set(host.host, node);
+      return {
+        host: host.host,
+        node,
+        name: host.name,
+        hostClass: host.hostClass,
+        level: host.level,
+        stale: !!host.stale,
+        available: !!host.available,
+        alert: host.alert,
+      };
+    });
+  const presenceNode = panel.presence ? nodeOf.get(panel.presence.host) ?? null : null;
+  const moves = (panel.visuals ?? [])
+    .filter(visual => String(visual.state) === 'traveling')
+    .map(visual => {
+      const from = nodeOf.get(Number(visual.host));
+      const to = nodeOf.get(Number(visual.destination));
+      const span = Number(visual.arriveAt) - Number(visual.startedAt);
+      const progress = span > 0 ? Math.min(1, Math.max(0, (panel.now - Number(visual.startedAt)) / span)) : 1;
+      return from && to && from !== to ? { from, to, progress, own: !!visual.own } : null;
+    })
+    .filter(Boolean) as { from: string; to: string; progress: number; own: boolean }[];
+  const packets = (panel.packets ?? [])
+    .map(packet => {
+      const age = Number(packet.ageMs);
+      if (!Number.isFinite(age) || age < 0 || age > PACKET_ANIMATION_MS) {
+        return null;
+      }
+      return {
+        from: String(packet.from),
+        to: String(packet.to),
+        progress: age / PACKET_ANIMATION_MS,
+        failed: String(packet.status) !== 'delivered',
+      };
+    })
+    .filter(Boolean) as { from: string; to: string; progress: number; failed: boolean }[];
+  return { hosts, selected, presenceNode, moves, packets };
+}
+
 /** The bounded client refresh. Everything here was filtered on the server before it was sent. */
 export type Panel = {
   now: number;
@@ -180,6 +249,8 @@ export type Panel = {
   principal: number;
   hosts: HostView[];
   links: LinkView[];
+  /** The physical map under the overlay (real coordinates). Absent in older projections. */
+  network?: NetworkView;
   /** Movement the observer may see. Absent in older projections, so it stays optional. */
   visuals?: VisualView[];
   /** Real packets between hosts the observer may see, newest first. Absent in older projections. */
