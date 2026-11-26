@@ -18,6 +18,7 @@ import { NetrunContent } from './NetrunView';
 import {
   DEFAULT_LAYERS as NETRUN_LAYERS,
   MapLayers as NetrunLayers,
+  NETRUN_DEFAULT_SOURCE,
   Panel as NetrunPanel,
   TabKey as NetrunTabKey,
 } from './NetrunView/model';
@@ -1152,6 +1153,8 @@ export const NetdmSpace = () => {
   const [netrunTab, setNetrunTab] = useState<NetrunTabKey>('network');
   const [netrunSelected, setNetrunSelected] = useState<number | null>(null);
   const [netrunLayers, setNetrunLayers] = useState<NetrunLayers>(NETRUN_LAYERS);
+  // The program draft is window state as well: closing the NETRUN tab must not discard the typed source.
+  const [netrunDraft, setNetrunDraft] = useState(NETRUN_DEFAULT_SOURCE);
   const netrun = data.netrun ?? { panel: null, error: null, notice: null };
   const [chatOpening, setChatOpening] = useState<ChatOpening | null>(null);
   const [readChat, setReadChat] = useState<ChatProgress | null>(null);
@@ -1597,6 +1600,8 @@ export const NetdmSpace = () => {
                       onSelect={setNetrunSelected}
                       layers={netrunLayers}
                       onLayers={setNetrunLayers}
+                      draft={netrunDraft}
+                      onDraft={setNetrunDraft}
                     />
                   )}                  {sideTab === 'node' && (
                     <NodePanel

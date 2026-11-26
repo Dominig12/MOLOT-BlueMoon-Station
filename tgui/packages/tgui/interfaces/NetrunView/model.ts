@@ -420,3 +420,12 @@ export function findHost(panel: Panel | null, id: number | null): HostView | nul
   }
   return panel.hosts.find(host => host.host === id) ?? null;
 }
+
+/**
+ * The placeholder text of a fresh editor. It is a real program: pressing the button compiles and starts it,
+ * and the server checks every action it invokes against the operator's rights. It lives here (not in the
+ * editor) so the window can keep the operator's draft across tab switches (UI-002).
+ */
+export const NETRUN_DEFAULT_SOURCE = `program "Probe"
+invoke net.inspect self
+stop`;

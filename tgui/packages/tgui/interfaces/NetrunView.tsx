@@ -16,6 +16,7 @@ import {
   HostView,
   LifeView,
   MapLayers,
+  NETRUN_DEFAULT_SOURCE,
   OperationView,
   PresenceView,
   PresetView,
@@ -398,13 +399,9 @@ const programStateText: Record<string, string> = {
 };
 
 /**
- * The placeholder text of a fresh editor. It is a real program: pressing the button compiles and starts it,
- * and the server checks every action it invokes against the operator's rights.
+ * The placeholder text of a fresh editor now lives in the window state (NETRUN_DEFAULT_SOURCE): the draft
+ * must survive switching tabs, so it cannot belong to the editor's own mount (UI-002).
  */
-const DEFAULT_SOURCE = `program "Probe"
-invoke net.inspect self
-stop`;
-
 const ProgramEditor = ({
   text,
   onChange,
@@ -471,6 +468,8 @@ const ProgramsTab = ({
   programs,
   presets,
   selected,
+  text,
+  onText,
   onExecute,
   onImport,
 }: {
@@ -478,17 +477,18 @@ const ProgramsTab = ({
   programs: ProgramView[];
   presets: PresetView[];
   selected: number | null;
+  text: string;
+  onText: (text: string) => void;
   onExecute: (action: string) => void;
   onImport: (text: string) => void;
 }) => {
-  const [text, setText] = useState(DEFAULT_SOURCE);
   return (
   <Stack vertical fill>
     <Stack.Item>
-      <ProgramEditor text={text} onChange={setText} onRun={onImport} />
+      <ProgramEditor text={text} onChange={onText} onRun={onImport} />
     </Stack.Item>
     <Stack.Item>
-      <PresetLibrary presets={presets} onChoose={setText} />
+      <PresetLibrary presets={presets} onChoose={onText} />
     </Stack.Item>
     <Stack.Item>
       <Section title="Запущенные программы">
@@ -641,6 +641,8 @@ export const NetrunContent = ({
   onSelect,
   layers,
   onLayers,
+  draft,
+  onDraft,
 }: {
   data: Data;
   act: Act;
@@ -650,6 +652,8 @@ export const NetrunContent = ({
   onSelect: (host: number | null) => void;
   layers: MapLayers;
   onLayers: (layers: MapLayers) => void;
+  draft: string;
+  onDraft: (text: string) => void;
 }) => {
   const panel = data.panel;
   const host = findHost(panel, selected);
@@ -701,6 +705,8 @@ export const NetrunContent = ({
                   programs={panel.programs}
                   presets={panel.presets}
                   selected={selected}
+                  text={draft}
+                  onText={onDraft}
                   onExecute={execute}
                   onImport={text => act('import', { source: text, target: selected })}
                 />
@@ -771,6 +777,8 @@ export const NetrunWindow = ({ data, act }: { data: Data; act: Act }) => {
   // The camera and the layers belong to the window, not to one rendering of the map: switching tabs and
   // coming back must leave the picture the operator had (UI-002).
   const [layers, setLayers] = useState<MapLayers>(DEFAULT_LAYERS);
+  // The program draft belongs to the window too: a tab switch must not throw away what was typed.
+  const [draft, setDraft] = useState(NETRUN_DEFAULT_SOURCE);
   return (
     <NetrunContent
       data={data}
@@ -781,6 +789,8 @@ export const NetrunWindow = ({ data, act }: { data: Data; act: Act }) => {
       onSelect={setSelected}
       layers={layers}
       onLayers={setLayers}
+      draft={draft}
+      onDraft={setDraft}
     />
   );
 };

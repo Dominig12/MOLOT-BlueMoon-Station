@@ -260,3 +260,15 @@ test('ошибка сервера показывается вместо карт
   renderWindow({ panel: null, error: 'Сеть недоступна', notice: null });
   expect(screen.getByText('Сеть недоступна')).toBeTruthy();
 });
+
+test('черновик программы переживает переключение вкладок (UI-002)', () => {
+  renderWindow({ panel: panel() as Data['panel'], error: null, notice: null });
+  fireEvent.click(screen.getByText('Программы'));
+  const editor = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.input(editor, { target: { value: 'program "Draft"\nstop' } });
+  fireEvent.click(screen.getByText('Хосты'));
+  fireEvent.click(screen.getByText('Программы'));
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+    'program "Draft"\nstop',
+  );
+});
