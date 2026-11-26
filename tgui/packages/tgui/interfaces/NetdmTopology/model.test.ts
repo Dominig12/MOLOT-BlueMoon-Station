@@ -6,7 +6,9 @@ import {
   FLAG_BROKEN,
   FLAG_DEVICE,
   FLAG_RADIO,
+  FLAG_RADIO_CAPABLE,
   FLAG_UNPOWERED,
+  hasRadio,
   isOffline,
   kindOf,
   linkId,
@@ -29,6 +31,23 @@ describe('parseView', () => {
     expect([...view.nodes.keys()]).toEqual(['1', '2']);
     expect([...view.links.keys()].sort()).toEqual([linkId('1', '2', true), linkId('1', '2', false)].sort());
     expect(view.links.get(linkId('2', '1', true))?.radio).toBe(true);
+  });
+
+  test('stale knowledge is a flag of its own, never a power state', () => {
+    const view = parseView({
+      nodes: [['1', 10, 20, FLAG_APC], ['2', 11, 20, FLAG_DEVICE], ['3', 12, 20, FLAG_DEVICE]],
+      stale: ['1', '3', 'ghost'],
+    });
+    expect(view.nodes.get('1')?.stale).toBe(true);
+    expect(view.nodes.get('2')?.stale).toBe(false);
+    // The same rows may also carry a real power flag; stale does not rewrite it.
+    expect(isOffline(view.nodes.get('1')!.flags)).toBe(false);
+    expect(isOffline(FLAG_UNPOWERED | FLAG_APC)).toBe(true);
+  });
+
+  test('a malformed stale collection is empty, not fatal', () => {
+    const view = parseView({ nodes: [['1', 1, 1, 0]], stale: {} as unknown as unknown[] });
+    expect(view.nodes.get('1')?.stale).toBe(false);
   });
 
   test('keeps silent wired links apart from live ones', () => {
@@ -55,6 +74,10 @@ describe('parseView', () => {
     expect(isOffline(FLAG_APC | FLAG_UNPOWERED)).toBe(true);
     expect(isOffline(FLAG_DEVICE | FLAG_BROKEN)).toBe(true);
     expect(isOffline(FLAG_APC | FLAG_DEVICE | FLAG_RADIO)).toBe(false);
+    // The radio-capability bit is not a power or failure bit on the player map.
+    expect(hasRadio(FLAG_DEVICE | FLAG_RADIO_CAPABLE)).toBe(true);
+    expect(hasRadio(FLAG_DEVICE | FLAG_RADIO)).toBe(false);
+    expect(isOffline(FLAG_DEVICE | FLAG_RADIO_CAPABLE)).toBe(false);
   });
 
   test('a keyed collection from BYOND is empty, not fatal', () => {

@@ -117,6 +117,28 @@ export type VisualView = {
   arriveAt: number;
 };
 
+/**
+ * One real packet the transport delivered between two nodes this observer may see (UI-003, §15.2). The
+ * server filtered the list to visible nodes before sending it; `ageMs` is the packet's age on the game
+ * clock, so the animation follows the simulation and not the browser clock.
+ */
+export type PacketView = {
+  from: number;
+  to: number;
+  bytes: number;
+  status: string;
+  ageMs: number;
+};
+
+/** A packet marker the map can draw: host ids of both ends and how far along the animation is. */
+export type PacketMarker = {
+  from: number;
+  to: number;
+  progress: number;
+  failed: boolean;
+  bytes: number;
+};
+
 /** One marker the map can draw: where a move left, where it goes and how far along it is. */
 export type TravelMarker = {
   from: number;
@@ -130,10 +152,11 @@ export type TravelMarker = {
 export type MapLayers = {
   movement: boolean;
   alerts: boolean;
+  packets: boolean;
   freshOnly: boolean;
 };
 
-export const DEFAULT_LAYERS: MapLayers = { movement: true, alerts: true, freshOnly: false };
+export const DEFAULT_LAYERS: MapLayers = { movement: true, alerts: true, packets: true, freshOnly: false };
 
 /** A starting program as text. It is data: importing it never carries rights or an old host identifier. */
 export type PresetView = { name: string; text: string };
@@ -159,6 +182,8 @@ export type Panel = {
   links: LinkView[];
   /** Movement the observer may see. Absent in older projections, so it stays optional. */
   visuals?: VisualView[];
+  /** Real packets between hosts the observer may see, newest first. Absent in older projections. */
+  packets?: PacketView[];
   actions: ActionView[];
   operations: OperationView[];
   /** This observer's own requests with the hosts they went between. Absent in older projections. */
@@ -190,6 +215,42 @@ export const TABS: { key: TabKey; label: string; icon: string }[] = [
   { key: 'agents', label: 'Агенты', icon: 'bug' },
   { key: 'events', label: 'События', icon: 'list' },
 ];
+
+/**
+ * Tabs the current panel can actually use (UI-001). A tab exists only while the Host projection exposes
+ * its data, so an older or narrower projection cannot leave a dead panel behind. An empty exposed array
+ * still counts: the panel then offers the explanation and the action that creates the first entry.
+ */
+export const availableTabs = (panel: Panel | null): TabKey[] => {
+  if (!panel) {
+    return [];
+  }
+  const exposed = (value: unknown) => Array.isArray(value);
+  const tabs: TabKey[] = [];
+  if (exposed(panel.hosts)) {
+    tabs.push('network', 'hosts');
+  }
+  if (exposed(panel.traffic)) {
+    tabs.push('traffic');
+  }
+  if (exposed(panel.programs) || exposed(panel.actions) || exposed(panel.presets)) {
+    tabs.push('programs');
+  }
+  if (exposed(panel.lives)) {
+    tabs.push('life');
+  }
+  if (exposed(panel.agents)) {
+    tabs.push('agents');
+  }
+  if (exposed(panel.operations)) {
+    tabs.push('events');
+  }
+  return tabs;
+};
+
+/** True when `key` is one of the tabs the panel exposes. */
+export const tabAvailable = (panel: Panel | null, key: TabKey): boolean =>
+  availableTabs(panel).includes(key);
 
 export type NodeShape = 'circle' | 'square' | 'diamond' | 'hexagon';
 
@@ -340,8 +401,54 @@ export function travelMarkers(
   return markers;
 }
 
-/** The point a marker stands at: interpolation along the edge it travels. */
-export function pointAlong(
+/** How long a real packet stays on the map, in game milliseconds. Short: a packet is an event, not a flow. */
+export const PACKET_ANIMATION_MS = 1200;
+
+/**
+ * Markers for the packet layer: only real receipts whose both endpoints are hosts on the map. A node id is
+ * resolved to a host id through the visible hosts, so a packet addressed to a host the observer cannot see
+ * is not drawn, not counted and not hinted at (UI-003, §15.3). Packets older than the animation window are
+ * dropped here instead of being drawn as invented live traffic.
+ */
+export function packetMarkers(
+  input: { hosts: HostView[]; packets?: PacketView[] } | null,
+  layers: MapLayers = DEFAULT_LAYERS,
+): PacketMarker[] {
+  const packets = input?.packets;
+  if (!packets?.length) {
+    return [];
+  }
+  const visible = visibleHosts(input?.hosts ?? [], layers.freshOnly);
+  const byNode = new Map<number, number>();
+  for (const host of visible) {
+    const node = Number(host.node);
+    if (node) {
+      byNode.set(node, host.host);
+    }
+  }
+  const markers: PacketMarker[] = [];
+  for (const packet of packets) {
+    const from = byNode.get(Number(packet.from));
+    const to = byNode.get(Number(packet.to));
+    const age = Number(packet.ageMs);
+    if (from === undefined || to === undefined || from === to) {
+      continue;
+    }
+    if (!Number.isFinite(age) || age < 0 || age > PACKET_ANIMATION_MS) {
+      continue;
+    }
+    markers.push({
+      from,
+      to,
+      progress: age / PACKET_ANIMATION_MS,
+      failed: String(packet.status) !== 'delivered',
+      bytes: Number(packet.bytes),
+    });
+  }
+  return markers;
+}
+
+/** The point a marker stands at: interpolation along the edge it travels. */export function pointAlong(
   from: { x: number; y: number },
   to: { x: number; y: number },
   progress: number,
@@ -406,11 +513,13 @@ export function summarise(panel: Panel | null) {
   if (!panel) {
     return { hosts: '—', stale: '—', actions: '—', operations: '—' };
   }
+  // An older or narrower projection may omit a collection; the footer then says "unknown", not zero.
+  const count = (value: unknown) => (Array.isArray(value) ? String(value.length) : '—');
   return {
-    hosts: String(panel.knowledge.known),
-    stale: String(panel.knowledge.stale),
-    actions: String(panel.actions.length),
-    operations: String(panel.operations.length),
+    hosts: panel.knowledge ? String(panel.knowledge.known) : '—',
+    stale: panel.knowledge ? String(panel.knowledge.stale) : '—',
+    actions: count(panel.actions),
+    operations: count(panel.operations),
   };
 }
 

@@ -10,6 +10,9 @@ import {
   mapExtent,
   MapNode,
   NodeShape,
+  PacketMarker,
+  PacketView,
+  packetMarkers,
   pointAlong,
   TravelMarker,
   travelMarkers,
@@ -117,6 +120,16 @@ const LayerSwitch = ({
     <Stack.Item>
       <Button
         compact
+        icon="envelope"
+        content="Пакеты"
+        selected={layers.packets}
+        tooltip="Реальные пакеты транспорта между видимыми хостами за последние секунды"
+        onClick={() => onLayers?.({ ...layers, packets: !layers.packets })}
+      />
+    </Stack.Item>
+    <Stack.Item>
+      <Button
+        compact
         icon="hourglass-half"
         content="Только свежие"
         selected={layers.freshOnly}
@@ -126,6 +139,21 @@ const LayerSwitch = ({
     </Stack.Item>
   </Stack>
 );
+
+/**
+ * One real packet of the transport on the edge it travelled: a short-lived dot, green when it was delivered,
+ * red when the transport failed to deliver it. The layer is fed by receipts, never by service calls, so a
+ * packet that did not exist cannot be drawn (UI-003).
+ */
+const Packet = ({ marker, from, to }: { marker: PacketMarker; from: MapNode; to: MapNode }) => {
+  const at = pointAlong(from, to, marker.progress);
+  const colour = marker.failed ? '#e06c6c' : '#9be38f';
+  return (
+    <g opacity={Math.max(0.15, 1 - marker.progress)}>
+      <circle cx={at.x} cy={at.y} r={3.5} fill={colour} stroke="#111" strokeWidth={0.5} />
+    </g>
+  );
+};
 
 /** One marker of the movement layer: a dashed route and a dot that stands where the move actually is. */
 const Marker = ({ marker, from, to }: { marker: TravelMarker; from: MapNode; to: MapNode }) => {
@@ -151,6 +179,7 @@ export const NetrunMap = ({
   hosts,
   links,
   visuals,
+  packets,
   now,
   layers = DEFAULT_LAYERS,
   onLayers,
@@ -160,6 +189,7 @@ export const NetrunMap = ({
   hosts: HostView[];
   links: LinkView[];
   visuals?: VisualView[];
+  packets?: PacketView[];
   now?: number;
   layers?: MapLayers;
   onLayers?: (layers: MapLayers) => void;
@@ -172,6 +202,7 @@ export const NetrunMap = ({
   const extent = mapExtent(nodes);
   const byId = new Map(nodes.map(node => [node.host, node]));
   const markers = layers.movement ? travelMarkers({ hosts, visuals, now }, layers) : [];
+  const traffic = layers.packets ? packetMarkers({ hosts, packets }, layers) : [];
 
   if (nodes.length === 0) {
     return (
@@ -243,12 +274,28 @@ export const NetrunMap = ({
           }
           return <Marker key={`${marker.from}-${marker.to}-${marker.own}`} marker={marker} from={from} to={to} />;
         })}
+        {traffic.map((packet, index) => {
+          const from = byId.get(packet.from);
+          const to = byId.get(packet.to);
+          if (!from || !to) {
+            return null;
+          }
+          return (
+            <Packet
+              key={`${packet.from}-${packet.to}-${index}-${packet.progress}`}
+              marker={packet}
+              from={from}
+              to={to}
+            />
+          );
+        })}
       </svg>
       <Stack vertical mt={1}>
         <Box color="label" fontSize={11}>
           Форма: ◯ устройство · ▢ точка доступа · ◇ ретранслятор · ⬡ сервер. Яркость — уровень знания,
           жёлтый — устаревшие данные, цветное кольцо и подпись — собственная тревога хоста. Точка на линии —
-          реальный переход присутствия: голубая своя, оранжевая чужая (только наблюдаемая).
+          реальный переход присутствия: голубая своя, оранжевая чужая (только наблюдаемая). Зелёная точка на
+          линии — доставленный пакет транспорта, красная — пакет, который не дошёл (реальные квитанции).
         </Box>
       </Stack>
     </Box>

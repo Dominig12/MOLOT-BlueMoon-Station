@@ -63,12 +63,39 @@ const GLYPHS: Record<DeviceAppearance['kind'], Glyph> = {
   },
 };
 
-export const drawNodeBadge = (kind: DeviceAppearance['kind'], muted: boolean): GraphicsContext => {
+export type NodeBadgeState = 'fresh' | 'stale' | 'offline';
+
+/**
+ * Draws one device chip. State is never carried by colour alone: a stale chip is hatched and its border is
+ * dashed, an unpowered/broken chip stays solid but muted, and the shapes of the device glyphs do not change.
+ */
+export const drawNodeBadge = (kind: DeviceAppearance['kind'], state: NodeBadgeState): GraphicsContext => {
+  const muted = state !== 'fresh';
   const border = muted ? 0x566477 : DEVICE_TYPES[kind].color;
   const ctx = new GraphicsContext();
   ctx.roundRect(-4.2, -4.2, 8.4, 8.4, 2.1)
     .fill(muted ? 0x182330 : 0x101e2c)
     .stroke({ width: 0.5, color: border });
   GLYPHS[kind](ctx, { color: muted ? 0x9baab9 : border, width: 0.68, cap: 'round', join: 'round' });
+  if (state === 'stale') {
+    // Hatching survives a monochrome projection, where a dimmer colour alone would not.
+    const hatch = 0x7c8ea6;
+    for (let offset = -5; offset <= 5; offset += 1.7) {
+      const from = Math.max(-3.1, -3.1 - offset);
+      const to = Math.min(3.1, 3.1 - offset);
+      if (from < to) {
+        ctx.moveTo(from, from + offset).lineTo(to, to + offset);
+      }
+    }
+    ctx.stroke({ width: 0.34, color: hatch, alpha: 0.95 });
+    // A dashed inner border marks staleness again, so the pattern is readable even at small zoom.
+    for (let dash = 0; dash < 8; dash++) {
+      const from = (dash / 8) * Math.PI * 2;
+      const to = from + Math.PI / 12;
+      ctx.moveTo(Math.cos(from) * 3.55, Math.sin(from) * 3.55)
+        .lineTo(Math.cos(to) * 3.55, Math.sin(to) * 3.55);
+    }
+    ctx.stroke({ width: 0.3, color: hatch, alpha: 0.9 });
+  }
   return ctx;
 };

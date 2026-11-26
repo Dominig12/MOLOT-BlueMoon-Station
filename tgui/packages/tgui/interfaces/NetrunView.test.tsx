@@ -251,6 +251,31 @@ test('вкладка «События» показывает итог опера
   expect(screen.getByText('#3')).toBeTruthy();
 });
 
+test('вкладки без данных в проекции не показываются (UI-001)', () => {
+  const minimal = {
+    ...panel(),
+    traffic: undefined,
+    actions: undefined,
+    programs: undefined,
+    presets: undefined,
+    lives: undefined,
+    backups: undefined,
+    agents: undefined,
+    operations: undefined,
+  } as unknown as Data['panel'];
+  renderWindow({ panel: minimal, error: null, notice: null });
+  expect(screen.getAllByText('Сеть').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('Хосты').length).toBeGreaterThan(0);
+  for (const name of ['Трафик', 'Программы', 'Ядро', 'Агенты', 'События']) {
+    expect(screen.queryByText(name)).toBeNull();
+  }
+});
+
+test('вкладка трафика появляется вместе с полем проекции', () => {
+  renderWindow({ panel: panel({ traffic: [] } as Partial<Data['panel']>), error: null, notice: null });
+  expect(screen.getByText('Трафик')).toBeTruthy();
+});
+
 test('без данных окно честно сообщает об этом, а не рисует пустую карту', () => {
   renderWindow({ panel: null, error: null, notice: null });
   expect(screen.getByText(/Нет данных/)).toBeTruthy();

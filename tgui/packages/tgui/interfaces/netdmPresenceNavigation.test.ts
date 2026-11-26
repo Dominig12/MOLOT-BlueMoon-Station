@@ -1,5 +1,5 @@
 import { knownAdjacentNodes, nearbyDestinations } from './netdmPresenceNavigation';
-import { parseView } from './NetdmTopology/model';
+import { FLAG_RADIO_CAPABLE, parseView } from './NetdmTopology/model';
 
 test('only currently known adjacent shells appear as local movement candidates', () => {
   const view = parseView({
@@ -21,7 +21,7 @@ test('only currently known adjacent shells appear as local movement candidates',
 
 test('broken or stale routes do not masquerade as available and duplicates are deduplicated', () => {
   const view = parseView({
-    nodes: [['1', 1, 1, 0], ['2', 2, 1, 0], ['3', 1, 2, 0]],
+    nodes: [['1', 1, 1, 0], ['2', 2, 1, 0], ['3', 1, 2, FLAG_RADIO_CAPABLE]],
     edges: [['1', '2']],
     radio: [['1', '2'], ['1', '3']],
     down: [['1', '3']],
@@ -31,7 +31,27 @@ test('broken or stale routes do not masquerade as available and duplicates are d
     { instance: 'shell.three', type: 'network.shell', node: '3', stale: true },
   ])).toEqual([
     { node: '2', instance: 'shell.two', radio: false, unavailable: false },
+    // The radio field is the destination's interface, not this (silent) link's medium.
     { node: '3', instance: 'shell.three', radio: true, unavailable: true },
+  ]);
+});
+
+test('a fresh shell on the same node is not shadowed by a stale one', () => {
+  const view = parseView({ nodes: [['1', 1, 1, 0], ['2', 2, 1, 0]], edges: [['1', '2']] });
+  expect(nearbyDestinations(view, '1', [
+    { instance: 'shell.two.old', type: 'network.shell', node: '2', stale: true },
+    { instance: 'shell.two', type: 'network.shell', node: '2', stale: false },
+  ])).toEqual([
+    { node: '2', instance: 'shell.two', radio: false, unavailable: false },
+  ]);
+});
+
+test('stale knowledge about the destination is unavailable, never a suggested move', () => {
+  const view = parseView({ nodes: [['1', 1, 1, 0], ['2', 2, 1, 0]], edges: [['1', '2']], stale: ['2'] });
+  expect(nearbyDestinations(view, '1', [
+    { instance: 'shell.two', type: 'network.shell', node: '2', stale: false },
+  ])).toEqual([
+    { node: '2', instance: 'shell.two', radio: false, unavailable: true },
   ]);
 });
 
@@ -59,9 +79,9 @@ test('inspection includes known neighbors even without network.shell and marks o
   expect(knownAdjacentNodes(view, null)).toEqual([]);
 });
 
-test('inspection prefers live radio over down wire and deduplicates mixed links', () => {
+test('inspection prefers a working over a silent link and reports the radio interface of the node', () => {
   const view = parseView({
-    nodes: [['1', 1, 1, 0], ['2', 2, 1, 0], ['3', 1, 2, 0]],
+    nodes: [['1', 1, 1, 0], ['2', 2, 1, FLAG_RADIO_CAPABLE], ['3', 1, 2, 0]],
     radio: [['1', '2'], ['1', '3']],
     down: [['1', '2']],
     edges: [['1', '3']],

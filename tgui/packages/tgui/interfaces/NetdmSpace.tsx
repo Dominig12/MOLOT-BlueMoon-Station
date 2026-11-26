@@ -24,7 +24,7 @@ import {
 } from './NetrunView/model';
 import { TopologyCanvas } from './NetdmTopology';
 import { MapChrome } from './NetdmTopology/MapChrome';
-import { countActivityNodes, FLAG_APC, FLAG_UNPOWERED, isOffline, parseView, View } from './NetdmTopology/model';
+import { countActivityNodes, FLAG_APC, isOffline, parseView, View } from './NetdmTopology/model';
 import { NodePresenceCounts, SceneFilters, SceneOperator, SceneRoute, SceneSignal } from './NetdmTopology/scene';
 
 // PixiJS resizes its canvas from a ResizeObserver; when the browser coalesces a layout pass it reports
@@ -160,6 +160,8 @@ type Data = {
   nodes: unknown[];
   edges: unknown[];
   down: unknown[];
+  /** Ids of known nodes whose knowledge the Host marked stale. Never encoded in the power flags. */
+  stale?: unknown[];
   services: Service[];
   actionEntries?: DeviceEntry[];
   presence: Presence | null;
@@ -201,7 +203,7 @@ const lifeOf = (raw: Data['life']) => {
   };
 };
 
-const FILTERS: SceneFilters = { radio: true, devices: true };
+const DEFAULT_FILTERS: SceneFilters = { radio: true, devices: true };
 const FALLBACK_ROWS = 200;
 const EMPTY_ACTIONS: DeviceEntry[] = [];
 const OTHER_PRESENCE_COLOR = '#d19aff';
@@ -379,8 +381,9 @@ const NodePanel = (props: {
   const here = services.filter(service => service.node === id);
   const current = here.find(service => service.instance === selectedService) ??
     here.find(service => service.type !== 'network.shell') ?? here[0] ?? null;
-  const stale = isOffline(node.flags);
-  const disabled = !active || stale || !!current?.stale;
+  const stale = node.stale;
+  const offline = isOffline(node.flags);
+  const disabled = !active || stale || offline || !!current?.stale;
   const recent = activity.filter(item => item.node === id).slice(-3).reverse();
   const travelHint = {
     here: 'Вы на этом узле',
@@ -390,6 +393,10 @@ const NodePanel = (props: {
     stale: 'Обновите карту для перехода',
     ready: 'Доступен переход',
   }[travel.state];
+  const nodeStatus = stale ? 'Устарело: сведения не подтверждены'
+    : offline ? 'Нет питания или неисправен'
+      : travelHint;
+  const nodeState = stale ? 'stale' : offline ? 'offline' : travel.state;
   const serviceName = (service: Service) => ({
     'atmos.alarm': 'Панель атмосферы',
     'atmos.telemetry': 'Датчик атмосферы',
@@ -412,8 +419,8 @@ const NodePanel = (props: {
     <div className="NetdmNode NetdmSpaceContext">
       <div className="NetdmNode__overview">
         <h3>{current ? current.cameraName || serviceName(current) : node.flags & FLAG_APC ? 'АПЦ' : 'Устройство'}</h3>
-        <div className="NetdmNode__status" data-state={stale ? 'stale' : travel.state}>
-          {stale ? 'Сведения устарели' : travelHint}
+        <div className="NetdmNode__status" data-state={nodeState}>
+          {nodeStatus}
           {otherPresences > 0 && <span title="Другие присутствия">◆ {otherPresences}</span>}
         </div>
         {travel.state === 'ready' && (
@@ -440,7 +447,7 @@ const NodePanel = (props: {
           )}
           {!!current.cameraName && (
             <div className="NetdmDock__actions">
-              <Button icon="video" disabled={stale || !!current.stale}
+              <Button icon="video" disabled={disabled}
                 onClick={() => onSelectCamera(current.instance)}>Подключить на консоли
               </Button>
             </div>
@@ -484,7 +491,7 @@ const NodePanel = (props: {
       ) : <Box color="label">Известных сервисов пока нет.</Box>}
       {(node.flags & FLAG_APC) !== 0 && travel.state === 'here' && (
         <div className="NetdmDock__card NetdmBreach">
-          <NetdmBreach hack={hack} selected={id} enabled={active && !stale}
+          <NetdmBreach hack={hack} selected={id} enabled={active && !stale && !offline}
             onStart={() => onHack(id)} onAnswer={onHackAnswer} onUse={() => onHackUse(id)} />
         </div>
       )}
@@ -813,7 +820,7 @@ const FallbackList = (props: { view: View; reason: string; otherPresences?: Node
               <Button onClick={() => props.onSelect(node.id)}>{node.id}</Button>
             </Table.Cell>
             <Table.Cell>{node.x}, {node.y}</Table.Cell>
-            <Table.Cell>{node.flags & FLAG_UNPOWERED ? 'устарело' : 'свежее'}</Table.Cell>
+            <Table.Cell>{node.stale ? 'устарело' : 'свежее'}</Table.Cell>
             <Table.Cell>
               {props.activity?.[node.id] ? `Активность: ${props.activity[node.id]}` : null}
               {props.agents?.some(agent => agent.node === node.id) ? " ◆ агент" : null}
@@ -1133,8 +1140,8 @@ const NetworkEventHistory = ({ activity, incidents }: { activity: LifeEvent[]; i
 export const NetdmSpace = () => {
   const { act, data } = useBackend<Data>();
   const view = useMemo(
-    () => parseView({ nodes: data.nodes, edges: data.edges, down: data.down }),
-    [data.nodes, data.edges, data.down],
+    () => parseView({ nodes: data.nodes, edges: data.edges, down: data.down, stale: data.stale }),
+    [data.nodes, data.edges, data.down, data.stale],
   );
   const [selected, setSelected] = useState<string | null>(null);
   const [serviceSelection, setServiceSelection] = useState<{ node: string; instance: string }>();
@@ -1144,6 +1151,7 @@ export const NetdmSpace = () => {
   const [focusRequest, setFocusRequest] = useState(0);
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const [showMapLegend, setShowMapLegend] = useState(false);
+  const [mapFilters, setMapFilters] = useState<SceneFilters>(DEFAULT_FILTERS);
   const [line, setLine] = useState('');
   const [terminalOpened, setTerminalOpened] = useState(false);
   const [source, setSource] = useState<'device' | 'presence'>('device');
@@ -1244,8 +1252,55 @@ export const NetdmSpace = () => {
   const firstUnread = chatOpening && chat && openingSnapshot && openingSnapshot.visit === chat.visit
     ? firstUnreadMessage(chat, readAtOpening, openingSnapshot.received)
     : null;
+  // UI-001: a panel exists only while the current payload gives it something to do. Nothing is enabled
+  // speculatively, and the rail never opens on an empty "войдите в сеть" section.
+  const dockTabs = useMemo<readonly SpaceTab[]>(() => {
+    const tabs: SpaceTab[] = ['node'];
+    // A device terminal or an active presence both expose the shell composer.
+    if (deviceTerminal || active) tabs.push('terminal');
+    if (data.netrun?.panel) tabs.push('netrun');
+    if (inside) tabs.push('route');
+    const terminalEvents = deviceTerminal
+      ? (deviceTerminal.events?.length ?? 0) + (deviceTerminal.watches?.length ?? 0)
+      : 0;
+    if (inside || !!watch || !!machineCommand || entries.length > 0 || data.log.length > 0
+      || life.activity.length > 0 || (data.incidents?.length ?? 0) > 0 || terminalEvents > 0) {
+      tabs.push('activity');
+    }
+    if (inside || entityRole || life.bots.length > 0 || life.operators.length > 0
+      || !!data.immersionEnabled || !!data.persona) {
+      tabs.push('operator');
+    }
+    if (chat) tabs.push('chat');
+    return tabs;
+  }, [deviceTerminal, active, data.netrun, data.log, data.incidents, data.immersionEnabled, data.persona,
+    inside, watch, machineCommand, entries, life, entityRole, chat]);
+  useEffect(() => {
+    if (dockTabs.length && !dockTabs.includes(sideTab)) {
+      setSideTab(dockTabs[0]);
+    }
+  }, [dockTabs, sideTab]);
+  // The minimal HUD uses only values the payload actually carries. Integrity comes from the observer's own
+  // NETRUN projection when it exists; "compute" has no such field, so no number is invented for it.
+  const hudStatus = useMemo<readonly string[]>(() => {
+    const parts: string[] = [];
+    if (presence) {
+      const state = STATE_TEXT[presence.state ?? ''] ?? presence.state ?? 'в сети';
+      parts.push(data.hostNode ? `${state} · узел ${data.hostNode}` : state);
+    }
+    const integrity = netrun.panel?.lives?.[0]?.integrity;
+    if (typeof integrity === 'number') {
+      parts.push(`целостность ${integrity}%`);
+    }
+    if (!parts.length) {
+      const staleNodes = [...view.nodes.values()].filter(node => node.stale).length;
+      parts.push(`узлов ${view.nodes.size}`);
+      if (staleNodes > 0) parts.push(`устарело ${staleNodes}`);
+    }
+    return parts;
+  }, [presence, data.hostNode, netrun, view]);
   const selectTab = (tab: SpaceTab) => {
-    if (tab === sideTab) return;
+    if (tab === sideTab || !dockTabs.includes(tab)) return;
     if (tab === 'terminal') setTerminalOpened(true);
     setSideTab(tab);
     setChatOpening(tab === 'chat'
@@ -1318,7 +1373,8 @@ export const NetdmSpace = () => {
   const inspectNeighbors = useMemo(() => knownAdjacentNodes(view, shown), [view, shown]);
   const homeNeighbors = useMemo(() => knownAdjacentNodes(view, data.hostNode), [view, data.hostNode]);
   const targetNode = foundTarget && view.nodes.get(foundTarget.node);
-  const canMove = active && !!foundTarget && !!targetNode && !foundTarget.stale && !isOffline(targetNode.flags);
+  const canMove = active && !!foundTarget && !!targetNode && !foundTarget.stale && !targetNode.stale
+    && !isOffline(targetNode.flags);
   const reason = presence?.reason ? REASON_TEXT[presence.reason] ?? presence.reason : null;
   // Camera movements never imply a presence move. Only server-authorized move can do that.
   const focusHome = useCallback(() => {
@@ -1492,6 +1548,14 @@ export const NetdmSpace = () => {
                             <Icon name="expand" /> Вся карта
                           </button>
                         )}
+                        <button type="button" aria-pressed={mapFilters.radio}
+                          onClick={() => setMapFilters(filters => ({ ...filters, radio: !filters.radio }))}>
+                          <Icon name="wifi" /> Радиоустройства
+                        </button>
+                        <button type="button" aria-pressed={mapFilters.devices}
+                          onClick={() => setMapFilters(filters => ({ ...filters, devices: !filters.devices }))}>
+                          <Icon name="microchip" /> Устройства
+                        </button>
                       </div>
                     </details>
                   </>
@@ -1561,7 +1625,7 @@ export const NetdmSpace = () => {
                     operators={operators}
                     route={route}
                     signal={signal}
-                    filters={FILTERS}
+                    filters={mapFilters}
                     fitRequest={fitRequest}
                     focusRequest={focusRequest}
                     focusTarget={focusTarget ?? data.hostNode}
@@ -1576,13 +1640,14 @@ export const NetdmSpace = () => {
                       linkCount={view.links.size}
                       selected={shown ? view.nodes.get(shown) : undefined}
                       view={view}
+                      statusLine={hudStatus}
                       showLegend={showMapLegend}
                       onToggleLegend={() => setShowMapLegend(value => !value)} />
                   </div>
                 )}
               </Stack.Item>
               <Stack.Item minHeight={0} minWidth={0} shrink={0} basis="clamp(248px, 36vw, 376px)">
-                <NetdmSpaceDock tab={sideTab} onTab={selectTab} unread={unread}
+                <NetdmSpaceDock tab={sideTab} onTab={selectTab} unread={unread} tabs={dockTabs}
                   routeActive={moving || !!preview}
                   activityActive={!!watch}
                   terminal={terminal}

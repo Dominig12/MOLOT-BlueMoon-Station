@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { useBackend } from '../backend';
 import { Box, Button, Icon, NoticeBox, ProgressBar, Section, Stack, Table, TextArea } from '../components';
@@ -7,6 +7,7 @@ import { NetrunMap } from './NetrunView/Map';
 import {
   ActionView,
   AgentView,
+  availableTabs,
   Data,
   DEFAULT_LAYERS,
   findHost,
@@ -49,9 +50,9 @@ const statusText: Record<string, string> = {
   unknown_outcome: 'исход неизвестен',
 };
 
-const Sidebar = ({ tab, onTab }: { tab: TabKey; onTab: (key: TabKey) => void }) => (
+const Sidebar = ({ tab, tabs, onTab }: { tab: TabKey; tabs: readonly TabKey[]; onTab: (key: TabKey) => void }) => (
   <Stack vertical width="132px" fill>
-    {TABS.map(entry => (
+    {TABS.filter(entry => tabs.includes(entry.key)).map(entry => (
       <Stack.Item key={entry.key}>
         <Button
           fluid
@@ -658,6 +659,13 @@ export const NetrunContent = ({
   const panel = data.panel;
   const host = findHost(panel, selected);
   const hud = summarise(panel);
+  const tabs = useMemo(() => availableTabs(panel), [panel]);
+  // Hiding a panel must not leave the rail on a panel that no longer exists in this projection.
+  useEffect(() => {
+    if (tabs.length && !tabs.includes(tab)) {
+      onTab(tabs[0]);
+    }
+  }, [tabs, tab, onTab]);
 
   const execute = (action: string) => {
     if (selected === null) {
@@ -669,7 +677,7 @@ export const NetrunContent = ({
   return (
     <Stack fill>
       <Stack.Item>
-        <Sidebar tab={tab} onTab={onTab} />
+        <Sidebar tab={tab} tabs={tabs} onTab={onTab} />
       </Stack.Item>
       <Stack.Item grow>
         <Stack vertical fill>
@@ -688,6 +696,7 @@ export const NetrunContent = ({
                   hosts={panel.hosts}
                   links={panel.links}
                   visuals={panel.visuals}
+                  packets={panel.packets}
                   now={panel.now}
                   layers={layers}
                   onLayers={onLayers}

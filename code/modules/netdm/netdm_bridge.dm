@@ -3,6 +3,8 @@
 // A standalone BYOND DM adapter for the classic call_ext() string ABI.
 // Include in a .dme; the x86 bridge must be trusted by DreamDaemon.
 // Ordinary calls only access bounded local queues. stop() joins the worker.
+// The operation procs themselves are generated into netdm_bridge_ops.g.dm from
+// contracts/ipc-1.1.json; tgstation.dme includes both files.
 
 /datum/netdm_bridge
     var/serial = 0
@@ -101,134 +103,11 @@
                 session_deadline = world.time + 50
     return id
 
-/datum/netdm_bridge/v1/staged/proc/snapshot_begin(snapshot_id, chunk_count, fact_count, fact_sequence, profile = null)
-    return request(list("op" = "snapshot_begin", "snapshotId" = snapshot_id,
-        "chunkCount" = chunk_count, "factCount" = fact_count, "factSequence" = fact_sequence, "profile" = profile))
-
-/datum/netdm_bridge/v1/staged/proc/snapshot_chunk(snapshot_id, chunk_index, facts_json, digest)
-    return request(list("op" = "snapshot_chunk", "snapshotId" = snapshot_id,
-        "chunkIndex" = chunk_index, "factsJson" = facts_json, "digest" = digest))
-
-/datum/netdm_bridge/v1/staged/proc/snapshot_commit(snapshot_id, digest)
-    return request(list("op" = "snapshot_commit", "snapshotId" = snapshot_id, "digest" = digest))
-
-/datum/netdm_bridge/v1/staged/proc/snapshot_ready(snapshot_id, fact_sequence)
-    return request(list("op" = "snapshot_ready", "snapshotId" = snapshot_id, "factSequence" = fact_sequence))
-
-/// Stage a replacement for the APC-owned map without changing the runtime stream.
-/datum/netdm_bridge/v1/staged/proc/area_update_begin(snapshot_id, update_id, chunk_count, fact_count, fact_sequence)
-    return request(list("op" = "area_update_begin", "snapshotId" = snapshot_id, "updateId" = update_id,
-        "chunkCount" = chunk_count, "factCount" = fact_count, "factSequence" = fact_sequence))
-
-/datum/netdm_bridge/v1/staged/proc/area_update_chunk(snapshot_id, update_id, chunk_index, facts_json, digest)
-    return request(list("op" = "area_update_chunk", "snapshotId" = snapshot_id, "updateId" = update_id,
-        "chunkIndex" = chunk_index, "factsJson" = facts_json, "digest" = digest))
-
-/datum/netdm_bridge/v1/staged/proc/area_update_commit(snapshot_id, update_id, digest)
-    return request(list("op" = "area_update_commit", "snapshotId" = snapshot_id, "updateId" = update_id, "digest" = digest))
-
-/datum/netdm_bridge/v1/staged/proc/world_delta(snapshot_id, fact_sequence, list/changes)
-    return request(list("op" = "world_delta", "snapshotId" = snapshot_id,
-        "factSequence" = fact_sequence, "changes" = changes))
-
-/// Bounded diagnostic view of one level: nodes [id, x, y, flags], wired [a, b] and radio [device, partner].
-/// Passing the last version back answers "unchanged" without the lists.
-/datum/netdm_bridge/v1/staged/proc/topology_view(z, since_version = null, max_nodes = 2048)
-    var/list/fields = list("op" = "topology_view", "z" = z, "maxNodes" = max_nodes)
-    if(since_version)
-        fields["sinceVersion"] = since_version
-    return request(fields)
-
-/datum/netdm_bridge/v1/staged/proc/heartbeat(snapshot_id, fact_sequence)
-    return request(list("op" = "heartbeat", "snapshotId" = snapshot_id, "factSequence" = fact_sequence))
-
-// P2 service control plane. Endpoint IDs and generations come from
-// /datum/netdm_endpoint_registry; numbers that the Host treats as 64-bit
-// (generation, sequences, delivery IDs) travel as decimal text.
-/// domain is a world fact (station, a faction, a training zone) used by service policies.
-/datum/netdm_bridge/v1/staged/proc/endpoint_attach(endpoint_id, generation, node_id, domain = "station")
-	return request(list("op" = "endpoint_attach", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16), "a" = node_id, "domain" = domain))
-
-/datum/netdm_bridge/v1/staged/proc/endpoint_detach(endpoint_id, generation)
-	return request(list("op" = "endpoint_detach", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16)))
-
-/// Scopes: "none", "domain" (default) or "open". A service hidden from discovery
-/// answers like a missing one; the owner always has access.
-/datum/netdm_bridge/v1/staged/proc/service_register(endpoint_id, generation, instance, service_type, schema, major, minor = 0, discover = "domain", subscribe = "domain", invoke = "domain")
-	return request(list("op" = "service_register", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16), "instance" = instance, "serviceType" = service_type,
-		"schema" = schema, "major" = major, "minor" = minor, "discoverScope" = discover,
-		"subscribeScope" = subscribe, "invokeScope" = invoke))
-
-/// Command to one instance. idempotency_key names the business operation: repeating
-/// it never applies the command twice. The result arrives later as an inbox item.
-/datum/netdm_bridge/v1/staged/proc/invoke(endpoint_id, generation, instance, command, idempotency_key, list/arguments, timeout_ticks = 50, interactive = TRUE)
-	return request(list("op" = "invoke", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16), "instance" = instance, "command" = command,
-		"idempotencyKey" = idempotency_key, "arguments" = arguments,
-		"timeoutTicks" = timeout_ticks, "trafficClass" = interactive ? 1 : 0))
-
-/// Own operation status only: outcome and result-leg codes, never the result payload.
-/datum/netdm_bridge/v1/staged/proc/command_status(endpoint_id, generation, operation_id)
-	return request(list("op" = "command_status", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16), "operationId" = operation_id))
-
-/// Network scan: descriptors of reachable, visible providers arrive as result items.
-/datum/netdm_bridge/v1/staged/proc/discover(endpoint_id, generation, service_type, scan_key, interactive = TRUE)
-	return request(list("op" = "discover", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16), "serviceType" = service_type,
-		"scanKey" = scan_key, "trafficClass" = interactive ? 1 : 0))
-
-/// mode: "latest_value" or "queue" (max_pending 1..16).
-/datum/netdm_bridge/v1/staged/proc/subscribe(endpoint_id, generation, key, instance, schema, major, projection, mode = "latest_value", max_pending = 1)
-	return request(list("op" = "subscribe", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16), "key" = key, "instance" = instance,
-		"schema" = schema, "major" = major, "projection" = projection, "mode" = mode,
-		"maxPending" = max_pending))
-
-/datum/netdm_bridge/v1/staged/proc/unsubscribe(endpoint_id, generation, key)
-	return request(list("op" = "unsubscribe", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16), "key" = key))
-
-/// Acceptance fixes the recipients. It is not delivery and not application.
-/datum/netdm_bridge/v1/staged/proc/publish(endpoint_id, generation, instance, producer_sequence, list/payload, timeout_ticks = 30, interactive = TRUE)
-	return request(list("op" = "publish", "endpoint" = endpoint_id,
-		"generation" = num2text(generation, 16), "instance" = instance,
-		"producerSequence" = num2text(producer_sequence, 16), "payload" = payload,
-		"timeoutTicks" = timeout_ticks, "trafficClass" = interactive ? 1 : 0))
-
-/// Non-destructive: entries stay until acknowledged.
-/datum/netdm_bridge/v1/staged/proc/delivery_poll(after_sequence = "0", limit = 16)
-	return request(list("op" = "delivery_poll", "afterSequence" = after_sequence, "limit" = limit))
-
-/// acks: list(list("deliveryId" = text, "applied" = TRUE/FALSE, "reason" = text|null))
-/datum/netdm_bridge/v1/staged/proc/delivery_ack(list/acks)
-	return request(list("op" = "delivery_ack", "acks" = acks))
-
-/datum/netdm_bridge/v1/staged/proc/delivery_status(delivery_id)
-	return request(list("op" = "delivery_status", "deliveryId" = delivery_id))
-
-/// Every delivery of one message with its recipient, state and reason.
-/datum/netdm_bridge/v1/staged/proc/delivery_status_message(message_id)
-	return request(list("op" = "delivery_status", "messageId" = message_id))
-
-/// Research control plane (P5): DM facts about its research servers, answered by the Host ledger.
-/// op is one of research_catalog, research_storage, research_income, research_grant, research_debit,
-/// research_import, research_boost or research_state; payload carries its fields. Milli-points travel as text.
-/datum/netdm_bridge/v1/staged/proc/research(op, list/payload)
-	// The control plane of the Host: research ledger operations and, since P13, the network population.
-	if(!istext(op) || (copytext(op, 1, 10) != "research_" && op != "network_life") || !islist(payload))
-		return null
-	return request(list("op" = op, "payload" = payload))
-
-/// NETRUN control plane: one bounded projection or one action for the client window. The Host answers
-/// with the filtered payload, so the window never receives what the observer may not know.
-/datum/netdm_bridge/v1/staged/proc/netrun(op, list/payload)
-	if(!istext(op) || copytext(op, 1, 8) != "netrun_" || !islist(payload))
-		return null
-	return request(list("op" = op, "payload" = payload))
+// The staged snapshot/service/delivery procs, the research family, the MOLOT
+// netrun family and the legacy game_*/packet_* slots live in
+// netdm_bridge_ops.g.dm, generated from contracts/ipc-1.1.json. Nothing below
+// this line is generated: it is the hand-written transport core (handshake,
+// receipts poll, pump, callbacks).
 
 /// Request a bounded page using the cursor last processed in DM.
 /// One poll in flight, preventing accidental buildup when the server is slow.

@@ -7,16 +7,18 @@ import { NetdmSpace } from './NetdmSpace';
 
 // Keep the real screen logic, but avoid constructing a GPU renderer in jsdom.
 jest.mock('./NetdmTopology', () => ({
-  TopologyCanvas: ({ onSelect, focusRequest, focusTarget, signal }: {
+  TopologyCanvas: ({ onSelect, focusRequest, focusTarget, signal, filters }: {
     onSelect: (id: string) => void;
     focusRequest: number;
     focusTarget: string | null;
     signal?: { node: string; outcome: string };
+    filters?: { radio: boolean; devices: boolean };
   }) => (
     <>
       <button type="button" onClick={() => onSelect('2')}>Выбрать удалённый узел</button>
       <span data-testid="camera-target">{focusRequest ? focusTarget : 'none'}</span>
       <span data-testid="delivery-signal">{signal ? `${signal.node}:${signal.outcome}` : 'none'}</span>
+      <span data-testid="map-filters">{filters ? `${filters.radio}:${filters.devices}` : 'none'}</span>
     </>
   ),
 }));
@@ -260,12 +262,68 @@ test('switching service is local and opening its schema is an explicit Host requ
 test('the vertical tab rail switches and focuses panels without sending commands', () => {
   const { actions } = setup();
   const node = screen.getByRole('tab', { name: 'Карта' });
-  const next = screen.getByRole('tab', { name: 'NETRUN' });
+  // NETRUN is hidden without a panel, so the next available panel after the map is the route one.
+  const next = screen.getByRole('tab', { name: 'Маршруты' });
   node.focus();
   fireEvent.keyDown(node, { key: 'ArrowDown' });
   expect(document.activeElement).toBe(next);
-  expect(screen.getByRole('tabpanel', { name: 'NETRUN' }).id).toBe(next.getAttribute('aria-controls'));
+  expect(screen.getByRole('tabpanel', { name: 'Маршруты' }).id).toBe(next.getAttribute('aria-controls'));
   expect(screen.queryByRole('tabpanel', { name: 'Карта' })).toBeNull();
+  expect(actions()).toEqual([]);
+});
+
+test('panels the payload cannot use are hidden instead of showing empty sections', () => {
+  setup({ presence: null });
+  const rail = within(screen.getByRole('tablist', { name: 'Панели сети' }));
+  expect(rail.getAllByRole('tab').map(tab => tab.getAttribute('aria-label'))).toEqual(['Карта']);
+  for (const name of ['NETRUN', 'Маршруты', 'События', 'Оператор', 'Чат', 'Терминал']) {
+    expect(rail.queryByRole('tab', { name })).toBeNull();
+  }
+  expect(screen.queryByText(/Войдите в сеть, чтобы прокладывать маршруты/)).toBeNull();
+});
+
+test('NETRUN, chat and terminal panels appear only when the payload exposes them', () => {
+  const { push } = setup();
+  expect(screen.queryByRole('tab', { name: 'NETRUN' })).toBeNull();
+  expect(screen.queryByRole('tab', { name: 'Чат' })).toBeNull();
+  push({
+    terminal: deviceTerminal,
+    netrun: {
+      panel: {
+        now: 1_000, ticks: 1, principal: 1, hosts: [], links: [], actions: [], operations: [], programs: [],
+        agents: [], backups: [], lives: [], presence: null, presences: [], presets: [],
+        knowledge: { known: 0, stale: 0, total: 0 },
+      },
+      error: null,
+      notice: null,
+    },
+    chat: {
+      node: '1', visit: 'v1', received: 1,
+      messages: [{ id: 'm1', text: 'Привет', sender: 'Оператор', own: 0 }],
+    },
+  });
+  expect(screen.getByRole('tab', { name: 'NETRUN' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /^Чат/ })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Терминал' })).toBeTruthy();
+});
+
+test('stale knowledge is labelled stale, not unpowered, and never offers a route', () => {
+  const { push } = setup();
+  fireEvent.click(screen.getByText('Выбрать удалённый узел'));
+  push({ stale: ['2'] });
+  expect(screen.getByText('Устарело: сведения не подтверждены')).toBeTruthy();
+  expect(screen.queryByText('Нет питания или неисправен')).toBeNull();
+  expect(screen.queryByText(/Проверить переход/)).toBeNull();
+});
+
+test('the radio switch reaches the existing map without restarting it', () => {
+  const { actions } = setup();
+  expect(screen.getByTestId('map-filters').textContent).toBe('true:true');
+  fireEvent.click(screen.getByLabelText('Настройки карты'));
+  fireEvent.click(screen.getByRole('button', { name: /Радиоустройства/ }));
+  expect(screen.getByTestId('map-filters').textContent).toBe('false:true');
+  fireEvent.click(screen.getByRole('button', { name: /Устройства/ }));
+  expect(screen.getByTestId('map-filters').textContent).toBe('false:false');
   expect(actions()).toEqual([]);
 });
 

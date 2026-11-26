@@ -178,6 +178,7 @@
     label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     select { border-color: #3b5267; background: #101a25; }
     button { text-align: left; }
+    button[aria-pressed='true'] { border-color: #4c727d; background: #264b59; color: #e2f7fb; }
     button .Icon { margin-right: 4px; color: #7edbd7; }
   }
   button:not(:disabled):hover,
@@ -631,6 +632,7 @@
 
     &[data-state='here'] { color: #8bdcac; }
     &[data-state='stale'] { color: #ebbd7f; }
+    &[data-state='offline'] { color: #ff9e9e; }
     > span { color: #d19aff; }
   }
 

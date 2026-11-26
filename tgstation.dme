@@ -3836,6 +3836,7 @@
 #include "code\modules\netdm\messenger_relay.dm"
 #include "code\modules\netdm\messenger_shadow.dm"
 #include "code\modules\netdm\netdm_bridge.dm"
+#include "code\modules\netdm\netdm_bridge_ops.g.dm"
 #include "code\modules\netdm\netdm_node.dm"
 #include "code\modules\netdm\netdm_service_lane.dm"
 #include "code\modules\netdm\netdm_services.dm"

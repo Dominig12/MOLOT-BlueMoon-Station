@@ -24,10 +24,9 @@
 #define NETDM_SPACE_ACTION_LIMIT 64
 #define NETDM_SPACE_HACK_WINDOW (15 SECONDS)
 
-/// Topology screen flags reused by the window's map (tgui NetdmTopology/model.ts).
-#define NETDM_SPACE_FLAG_DEVICE 8
-#define NETDM_SPACE_FLAG_APC 16
-#define NETDM_SPACE_FLAG_UNPOWERED 32
+/// Topology screen flags reused by the window's map (tgui NetdmTopology/model.ts). They live in
+/// code/__DEFINES/netdm.dm: NETDM_SPACE_FLAG_DEVICE, _APC, _UNPOWERED (real power only) and _RADIO (the
+/// device has a radio interface, not a radio edge).
 
 /mob
 	/// The player's currently open network workspace.
@@ -438,7 +437,8 @@
 		pending++
 	SStgui.update_uis(src)
 
-/// One knowledge line: "n|id|role|x|y|z|age|fresh", "l|a|b|state|age|fresh", "s|instance|type|node|age|fresh" or "r|<key>".
+/// One knowledge line: "n|id|role|x|y|z|radio|age|fresh" (the older 8-field form without `radio` is still
+/// accepted), "l|a|b|state|age|fresh", "s|instance|type|node|age|fresh" or "r|<key>".
 /datum/netdm_space/proc/apply(line)
 	var/list/parts = splittext(line, "|")
 	if(!length(parts))
@@ -448,8 +448,12 @@
 			items -= copytext(line, 3)
 		if("n")
 			if(length(parts) == 8)
+				// A Host that predates the radio field: the node is known, its radio interface is not.
 				store("n|[parts[2]]", list("kind" = "n", "id" = parts[2], "role" = parts[3], "x" = text2num(parts[4]),
-					"y" = text2num(parts[5]), "z" = text2num(parts[6])), parts[7], parts[8])
+					"y" = text2num(parts[5]), "z" = text2num(parts[6]), "radio" = FALSE), parts[7], parts[8])
+			else if(length(parts) == 9)
+				store("n|[parts[2]]", list("kind" = "n", "id" = parts[2], "role" = parts[3], "x" = text2num(parts[4]),
+					"y" = text2num(parts[5]), "z" = text2num(parts[6]), "radio" = text2num(parts[7]) ? TRUE : FALSE), parts[8], parts[9])
 		if("l")
 			if(length(parts) == 6)
 				store("l|[parts[2]]|[parts[3]]", list("kind" = "l", "a" = parts[2], "b" = parts[3], "state" = parts[4]), parts[5], parts[6])
@@ -1229,6 +1233,7 @@
 	if(isnull(z) || !(z in levels))
 		z = host_fields ? host_fields["z"] : (length(levels) ? levels[1] : 1)
 	var/list/nodes = list()
+	var/list/stale_nodes = list()
 	var/list/on_level = list()
 	var/list/occupants_on_level = list()
 	var/show_other_presences = has_current_other_presences()
@@ -1240,8 +1245,12 @@
 		if(show_other_presences && other_presences[fields["id"]])
 			occupants_on_level[fields["id"]] = other_presences[fields["id"]]
 		var/flags = fields["role"] == "relay" ? NETDM_SPACE_FLAG_APC : NETDM_SPACE_FLAG_DEVICE
+		if(fields["radio"])
+			flags |= NETDM_SPACE_FLAG_RADIO
+		// Staleness is knowledge age, not power. The power bit stays reserved for a real power/failure fact
+		// (the Host knowledge line does not carry one today) and is never set just because an item is old.
 		if(is_stale(fields))
-			flags |= NETDM_SPACE_FLAG_UNPOWERED
+			stale_nodes += fields["id"]
 		nodes += list(list(fields["id"], fields["x"], fields["y"], flags))
 	var/list/edges = list()
 	var/list/down = list()
@@ -1292,7 +1301,7 @@
 			"messages" = chat_messages, "status" = chat_status)
 	return list("title" = actor?.title() || "нет связи", "entityRole" = !!actor?.is_entity_role(), "z" = z, "levels" = levels,
 		"terminal" = actor?.terminal_data(user),
-		"nodes" = nodes, "edges" = edges, "down" = down, "services" = services, "presence" = presence, "hostNode" = host,
+		"nodes" = nodes, "stale" = stale_nodes, "edges" = edges, "down" = down, "services" = services, "presence" = presence, "hostNode" = host,
 		"otherPresences" = occupants_on_level,
 		"immersed" = immersed, "immersionEnabled" = netdm_immersion_enabled() && !!actor?.neural_implant(), "immersionReason" = immersed_reason,
 		"immersedSeconds" = (immersed && immersed_at) ? round((world.time - immersed_at) / 10) : 0,
@@ -1418,9 +1427,6 @@
 #undef NETDM_SPACE_ALARM_INTERVAL
 #undef NETDM_SPACE_ACTION_WAIT
 #undef NETDM_SPACE_ACTION_LIMIT
-#undef NETDM_SPACE_FLAG_DEVICE
-#undef NETDM_SPACE_FLAG_APC
-#undef NETDM_SPACE_FLAG_UNPOWERED
 
 /// P13: counterplay for the operator: push a hostile agent off this node through the Host.
 /datum/netdm_space/proc/banish_intruder()

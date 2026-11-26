@@ -32,3 +32,30 @@ test('игровая легенда включает только известн
   expect(screen.getByRole('button', { name: 'Легенда' }).getAttribute('aria-expanded')).toBe('true');
   expect(screen.queryByText('Дверь или шлюз')).toBeNull();
 });
+
+test('игровая легенда различает устаревшее знание, питание и радиоинтерфейс не только цветом', () => {
+  const view = parseView({
+    nodes: [
+      ['1', 10, 12, 16],
+      ['2', 11, 12, 8 | 128],
+      ['3', 12, 12, 8 | 32],
+    ],
+    stale: ['2'],
+  });
+  render(<MapChrome level={2} nodeCount={3} linkCount={0} view={view} showLegend playerMap
+    onToggleLegend={jest.fn()} />);
+  expect(screen.getByText(/Устарело: 1/)).toBeTruthy();
+  expect(screen.getByText(/Нет питания \/ неисправен: 1/)).toBeTruthy();
+  expect(screen.getByText(/Радиоинтерфейс: 1/)).toBeTruthy();
+  expect(screen.getAllByText(/Радиоустройства: 1/).length).toBeGreaterThan(0);
+  // The hint names the non-colour marks, so the legend does not rely on the swatch colour alone.
+  expect(screen.getByText(/Пунктирное кольцо/)).toBeTruthy();
+  expect(screen.getByText(/Штриховка/)).toBeTruthy();
+});
+
+test('игровой HUD печатает только переданные полосы статуса', () => {
+  const view = parseView({ nodes: [['1', 10, 12, 16]], stale: [] });
+  render(<MapChrome level={2} nodeCount={1} linkCount={0} view={view} showLegend={false} playerMap
+    statusLine={['в сети · узел 1', 'целостность 40%']} onToggleLegend={jest.fn()} />);
+  expect(screen.getByText('в сети · узел 1 · целостность 40%')).toBeTruthy();
+});

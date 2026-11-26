@@ -14,6 +14,8 @@ import {
   fitView,
   FLAG_DEVICE,
   FLAG_RADIO,
+  FLAG_RADIO_CAPABLE,
+  hasRadio,
   isOffline,
   kindOf,
   nearestNode,
@@ -28,7 +30,7 @@ import {
   Viewport,
   zoomAt,
 } from './model';
-import { drawNodeBadge } from './nodeBadge';
+import { drawNodeBadge, NodeBadgeState } from './nodeBadge';
 
 export type SceneCallbacks = {
   onSelect: (id: string | null) => void;
@@ -157,6 +159,7 @@ class PixiTopologyScene implements TopologyScene {
   private deviceKinds: DeviceKinds | null = null;
   private readonly otherPresenceGraphic = new Graphics();
   private readonly activityGraphic = new Graphics();
+  private readonly radioGraphic = new Graphics();
   private readonly signalGraphic = new Graphics();
   private readonly agentGraphic = new Graphics();
   private readonly operatorGraphic = new Graphics();
@@ -213,6 +216,7 @@ class PixiTopologyScene implements TopologyScene {
     world.addChild(this.activityGraphic);
     world.addChild(this.agentGraphic);
     world.addChild(this.operatorGraphic);
+    world.addChild(this.radioGraphic);
     world.addChild(this.signalGraphic);
     world.addChild(this.labelLayer);
     const canvas = app.canvas as HTMLCanvasElement;
@@ -314,6 +318,7 @@ class PixiTopologyScene implements TopologyScene {
     }
     this.drawRoute();
     this.placeMarkers();
+    this.drawRadioMarks();
     this.drawLabels();
     this.drawOtherPresences();
     this.drawActivity();
@@ -437,6 +442,7 @@ class PixiTopologyScene implements TopologyScene {
     }
     this.drawRoute();
     this.placeMarkers();
+    this.drawRadioMarks();
     this.drawOtherPresences();
     this.drawActivity();
     this.drawSignal(performance.now());
@@ -507,6 +513,7 @@ class PixiTopologyScene implements TopologyScene {
     this.presence.destroy();
     this.otherPresenceGraphic.destroy();
     this.activityGraphic.destroy();
+    this.radioGraphic.destroy();
     cancelAnimationFrame(this.signalFrame);
     window.clearTimeout(this.signalTimeout);
     this.signalGraphic.destroy();
@@ -528,7 +535,12 @@ class PixiTopologyScene implements TopologyScene {
   }
 
   private nodeVisible(node: ViewNode) {
-    return this.filters.devices || !(node.flags & FLAG_DEVICE);
+    if (!this.filters.devices && node.flags & FLAG_DEVICE) {
+      return false;
+    }
+    // Player map: the radio switch hides radio-capable devices, never wired ones. Admin graph: the switch
+    // filters radio *edges* in linkVisible, so nodes never disappear there.
+    return !(this.playerMap && !this.filters.radio && hasRadio(node.flags));
   }
 
   private nodeContext(node: ViewNode) {
@@ -537,11 +549,15 @@ class PixiTopologyScene implements TopologyScene {
     }
     const device = this.deviceKinds?.get(node.id);
     const kind = device?.kind ?? (kindOf(node.flags) === 'apc' ? 'apc' : 'generic');
-    const muted = isOffline(node.flags) || !!device?.stale;
-    const key = `${kind}:${muted}`;
+    // Stale knowledge wins over a power flag: a window must show "устарело" instead of pretending the
+    // node is unpowered. A real power/broken flag keeps its own muted style when the knowledge is fresh.
+    const state: NodeBadgeState = node.stale || !!device?.stale
+      ? 'stale'
+      : isOffline(node.flags) ? 'offline' : 'fresh';
+    const key = `${kind}:${state}`;
     let context = this.badgeContexts.get(key);
     if (!context) {
-      context = drawNodeBadge(kind, muted);
+      context = drawNodeBadge(kind, state);
       this.badgeContexts.set(key, context);
     }
     return context;
@@ -835,6 +851,37 @@ class PixiTopologyScene implements TopologyScene {
     }
   }
 
+  /** Player map: a dashed ring says "this device has a radio interface", never "this link is radio". */
+  private drawRadioMarks() {
+    const graphic = this.radioGraphic.clear();
+    if (!this.playerMap) {
+      return;
+    }
+    const pixel = 1 / this.view.scale;
+    const radius = 7 * pixel;
+    const segments = 12;
+    for (const entry of this.nodes.values()) {
+      if (!entry.graphic.visible || !hasRadio(entry.data.flags)) {
+        continue;
+      }
+      const { x, y } = entry.graphic.position;
+      for (let dash = 0; dash < segments; dash += 2) {
+        const from = (dash / segments) * Math.PI * 2;
+        const to = ((dash + 1) / segments) * Math.PI * 2;
+        const steps = 3;
+        for (let step = 0; step <= steps; step++) {
+          const angle = from + (to - from) * (step / steps);
+          if (step === 0) {
+            graphic.moveTo(x + Math.cos(angle) * radius, y + Math.sin(angle) * radius);
+          } else {
+            graphic.lineTo(x + Math.cos(angle) * radius, y + Math.sin(angle) * radius);
+          }
+        }
+      }
+    }
+    graphic.stroke({ width: 1.2 * pixel, color: COLORS.radio, alpha: 0.8 });
+  }
+
   private drawOtherPresences() {
     const graphic = this.otherPresenceGraphic.clear();
     const pixel = 1 / this.view.scale;
@@ -877,6 +924,7 @@ class PixiTopologyScene implements TopologyScene {
     }
     this.placeMarkers();
     this.drawActivity();
+    this.drawRadioMarks();
     if (this.playerMap && zoomChanged) {
       this.drawLabels();
     }

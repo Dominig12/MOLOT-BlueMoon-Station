@@ -9,11 +9,21 @@ export const FLAG_RADIO = 2;
 export const FLAG_ACCESS_POINT = 4;
 export const FLAG_DEVICE = 8;
 export const FLAG_APC = 16;
+/** Real power/failure state only (NETDM_SPACE_FLAG_UNPOWERED). Knowledge age is never encoded here. */
 export const FLAG_UNPOWERED = 32;
 export const FLAG_BROKEN = 64;
+/**
+ * Player map only (NETDM_SPACE_FLAG_RADIO): the node has an enabled radio interface. It is a capability,
+ * not a radio edge: the Host does not materialise radio topology, and the only proven radio legs are route
+ * ones (`RoutePreview.radioLegs`, `Presence.radioLegs`). Never reuse this bit for an admin graph flag.
+ */
+export const FLAG_RADIO_CAPABLE = 128;
 
 /** A node without power or out of order keeps its place and attachment but carries no traffic. */
 export const isOffline = (flags: number) => (flags & (FLAG_UNPOWERED | FLAG_BROKEN)) !== 0;
+
+/** The device has an enabled radio interface; real links may still go over a cable. */
+export const hasRadio = (flags: number) => (flags & FLAG_RADIO_CAPABLE) !== 0;
 
 export type NodeKind = 'apc' | 'device' | 'node';
 
@@ -22,6 +32,11 @@ export type ViewNode = {
   x: number;
   y: number;
   flags: number;
+  /**
+   * Knowledge about this node is stale (the Host marked it stale or its confirmation aged out). Renderers
+   * must not turn this into a power state: the power flag has its own meaning.
+   */
+  stale: boolean;
 };
 
 export type ViewLink = {
@@ -38,12 +53,17 @@ export type View = {
   links: Map<string, ViewLink>;
 };
 
-/** Rows as sent by DM: nodes [id, x, y, flags], wired, radio and silent wired links [a, b]. */
+/**
+ * Rows as sent by DM: nodes [id, x, y, flags], wired and silent wired links [a, b], and `stale` as the ids
+ * of nodes whose knowledge is outdated. The admin graph additionally sends radio links [a, b] (that payload
+ * has them because it is the Host's own world view, not an operator's knowledge).
+ */
 export type ViewRows = {
   nodes?: unknown[];
   edges?: unknown[];
   radio?: unknown[];
   down?: unknown[];
+  stale?: unknown[];
 };
 
 /** Upper bounds the client enforces whatever the server sends. */
@@ -84,6 +104,15 @@ const isRow = (row: unknown, size: number): row is unknown[] =>
 
 /** Parses rows defensively: malformed entries are skipped, not fatal. */
 export const parseView = (rows: ViewRows): View => {
+  const stale = new Set<string>();
+  for (const row of rowsOf(rows.stale)) {
+    // The payload is the ids of nodes whose knowledge the Host already considers outdated.
+    if (typeof row === 'string') {
+      stale.add(row);
+    } else if (typeof row === 'number') {
+      stale.add(String(row));
+    }
+  }
   const nodes = new Map<string, ViewNode>();
   for (const row of rowsOf(rows.nodes)) {
     if (nodes.size >= MAX_NODES) {
@@ -96,7 +125,7 @@ export const parseView = (rows: ViewRows): View => {
     if (typeof id !== 'string' || typeof x !== 'number' || typeof y !== 'number') {
       continue;
     }
-    nodes.set(id, { id, x, y, flags: typeof flags === 'number' ? flags : 0 });
+    nodes.set(id, { id, x, y, flags: typeof flags === 'number' ? flags : 0, stale: stale.has(id) });
   }
   const links = new Map<string, ViewLink>();
   const addLinks = (list: unknown, radio: boolean, down: boolean) => {
@@ -151,7 +180,7 @@ export const diffById = <T extends { id: string }>(
 };
 
 export const sameNode = (left: ViewNode, right: ViewNode) =>
-  left.x === right.x && left.y === right.y && left.flags === right.flags;
+  left.x === right.x && left.y === right.y && left.flags === right.flags && left.stale === right.stale;
 
 export const sameLink = (left: ViewLink, right: ViewLink) =>
   left.a === right.a && left.b === right.b && left.radio === right.radio && left.down === right.down;

@@ -14,7 +14,7 @@ const TABS = [
 
 export type SpaceTab = typeof TABS[number]['id'];
 
-export const NetdmSpaceDock = ({ tab, onTab, title, unread, routeActive, activityActive, terminal, children }: {
+export const NetdmSpaceDock = ({ tab, onTab, title, unread, routeActive, activityActive, terminal, tabs, children }: {
   tab: SpaceTab;
   onTab: (tab: SpaceTab) => void;
   title?: string;
@@ -22,33 +22,38 @@ export const NetdmSpaceDock = ({ tab, onTab, title, unread, routeActive, activit
   routeActive: boolean;
   activityActive: boolean;
   terminal: ReactNode;
+  /** Panels the current payload can actually use. Omitted means every panel (a hand-made test screen). */
+  tabs?: readonly SpaceTab[];
   children: ReactNode;
 }) => {
   const id = useId();
+  const shown = tabs ? TABS.filter(entry => tabs.includes(entry.id)) : TABS;
+  // A hidden panel cannot stay selected: the rail and the roving focus must only see what is rendered.
+  const current = shown.some(entry => entry.id === tab) ? tab : shown[0]?.id;
   const handleKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const next = {
-      ArrowDown: (index + 1) % TABS.length,
-      ArrowUp: (index + TABS.length - 1) % TABS.length,
+      ArrowDown: (index + 1) % shown.length,
+      ArrowUp: (index + shown.length - 1) % shown.length,
       Home: 0,
-      End: TABS.length - 1,
+      End: shown.length - 1,
     }[event.key];
-    if (next === undefined) return;
+    if (next === undefined || !shown[next]) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
-    onTab(TABS[next].id);
+    onTab(shown[next].id);
   };
   return (
-    <div className="NetdmDock" data-tab={tab}>
+    <div className="NetdmDock" data-tab={current}>
       <div className="NetdmDock__rail" role="tablist" aria-label="Панели сети" aria-orientation="vertical">
-        {TABS.map((item, index) => {
+        {shown.map((item, index) => {
           const unreadChat = item.id === 'chat' && unread > 0;
           const label = unreadChat ? `Чат, непрочитанных сообщений ${unread}` : item.label;
           return (
             <button key={item.id} id={`${id}-${item.id}-tab`} type="button" role="tab"
               className="NetdmDock__tab" data-tab={item.id} aria-label={label}
-              aria-controls={`${id}-${item.id}-panel`} aria-selected={tab === item.id}
-              tabIndex={tab === item.id ? 0 : -1} title={label}
+              aria-controls={`${id}-${item.id}-panel`} aria-selected={current === item.id}
+              tabIndex={current === item.id ? 0 : -1} title={label}
               onClick={() => onTab(item.id)} onKeyDown={event => handleKey(event, index)}>
               <Icon name={item.icon} />
               {unreadChat && (
@@ -61,11 +66,11 @@ export const NetdmSpaceDock = ({ tab, onTab, title, unread, routeActive, activit
           );
         })}
       </div>
-      {TABS.map(item => (
+      {shown.map(item => (
         <section key={item.id} id={`${id}-${item.id}-panel`} role="tabpanel"
-          aria-labelledby={`${id}-${item.id}-tab`} hidden={item.id !== tab} tabIndex={0}
+          aria-labelledby={`${id}-${item.id}-tab`} hidden={item.id !== current} tabIndex={0}
           className="NetdmDock__panel" data-panel={item.id}>
-          {(item.id === tab || (item.id === 'terminal' && !!terminal)) && (
+          {(item.id === current || (item.id === 'terminal' && !!terminal)) && (
             <>
               {item.id !== 'terminal' && (
                 <header className="NetdmDock__header">
