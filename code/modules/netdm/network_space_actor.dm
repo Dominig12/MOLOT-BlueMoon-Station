@@ -66,6 +66,12 @@
 /datum/netdm_space_actor/proc/title()
 	return "нет связи"
 
+/datum/netdm_space_actor/proc/workspace_mode()
+	return null
+
+/datum/netdm_space_actor/proc/netrun_terminal()
+	return null
+
 /datum/netdm_space_actor/proc/terminal_data(mob/user)
 	return null
 
@@ -152,6 +158,15 @@
 /datum/netdm_space_actor/terminal/title()
 	var/atom/device = physical_device()
 	return device ? terminal.device_title(device) : "нет связи"
+
+/datum/netdm_space_actor/terminal/workspace_mode()
+	return "terminal"
+
+/datum/netdm_space_actor/terminal/netrun_terminal()
+	var/atom/device = physical_device()
+	if(!QDELETED(terminal) && device && !istype(device, /obj/machinery/computer/security))
+		return terminal
+	return null
 
 /datum/netdm_space_actor/terminal/terminal_data(mob/user)
 	if(can_submit() && ui_status(user, ui_state(user)) == UI_INTERACTIVE)
@@ -252,6 +267,9 @@ GLOBAL_DATUM(netdm_player_entity, /datum/netdm_space_actor/entity)
 
 /datum/netdm_space_actor/entity/title()
 	return "Сетевая сущность"
+
+/datum/netdm_space_actor/entity/workspace_mode()
+	return "entity"
 
 /datum/netdm_space_actor/entity/is_entity_role()
 	return TRUE

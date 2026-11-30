@@ -381,7 +381,9 @@
 		counters["refused"]++
 		finish_purchase(purchase, "host_[reply["error"] || "refused"]", null, key)
 		return
-	purchase_keys["[operation]"] = key
+	var/operation_id = "[operation]"
+	purchase["operation_id"] = operation_id
+	purchase_keys[operation_id] = key
 
 /// The server's answer reached the console over the network.
 /datum/netdm_research_shadow/proc/purchase_answered(obj/machinery/computer/rdconsole/console, list/item)
@@ -389,7 +391,6 @@
 	var/list/purchase = key ? purchases[key] : null
 	if(!purchase)
 		return TRUE
-	purchase_keys -= "[item["operationId"]]"
 	purchases -= key
 	var/list/payload = item["payload"]
 	var/outcome = islist(payload) ? payload["outcome"] : (item["outcome"] || "no_result")
@@ -962,7 +963,7 @@
 		console.say("Node unlock failed: Unknown error.")
 		return FALSE
 	var/key = "ra-[++serial]"
-	var/list/entry = SSnetdm_observe.services.invoke(console_node, "research.[storage]", "research", key,
+	var/list/entry = SSnetdm_observe.services.invoke_effect(console_node, "research.[storage]", "research", key,
 		list("node" = node_id, "quote" = price), CALLBACK(src, PROC_REF(purchase_accepted), key))
 	if(!entry)
 		console.say("Нет связи с R&D-сервером.")
@@ -981,6 +982,9 @@
  * arrives, or from the ledger's outbox when the answer was lost, and once either way.
  */
 /datum/netdm_research_shadow/proc/finish_purchase(list/purchase, outcome, list/payload, key)
+	var/operation_id = purchase["operation_id"]
+	if(operation_id && purchase_keys[operation_id] == key)
+		purchase_keys -= operation_id
 	var/datum/weakref/console_ref = purchase["console"]
 	var/obj/machinery/computer/rdconsole/console = console_ref?.resolve()
 	var/list/binding = console_ref ? bindings[console_ref] : null
@@ -1020,7 +1024,7 @@
 				unanswered.Cut(1, 2)
 			unanswered[key] = purchase
 			next_effects = 0
-			console?.say("Сервер не ответил. Повторный запрос безопасен: дважды очки не спишутся.")
+			console?.say("Исход исследования [purchase["name"]] пока неизвестен. Консоль проверит журнал сервера.")
 		else
 			console?.say("Сервер недоступен ([outcome]).")
 

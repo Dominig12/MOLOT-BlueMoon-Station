@@ -14,19 +14,12 @@ import { safeServiceIdentifier } from './NetdmServiceSchema';
 import { SHELL_COMMANDS, ShellDynamicPool, tabComplete } from './netdmShell';
 import { NetdmSpaceDock, SpaceTab } from './NetdmSpaceDock';
 import { NetdmTerminalContent, NetdmTerminalData, NetdmTerminalEvents } from './NetdmTerminal';
-import { NetrunContent } from './NetrunView';
-import { NetworkView } from './NetrunView/model';
-import {
-  DEFAULT_LAYERS as NETRUN_LAYERS,
-  MapLayers as NetrunLayers,
-  NETRUN_DEFAULT_SOURCE,
-  Panel as NetrunPanel,
-  TabKey as NetrunTabKey,
-} from './NetrunView/model';
 import { TopologyCanvas } from './NetdmTopology';
 import { MapChrome } from './NetdmTopology/MapChrome';
 import { countActivityNodes, FLAG_APC, isOffline, parseView, View } from './NetdmTopology/model';
 import { NodePresenceCounts, SceneFilters, SceneOperator, SceneRoute, SceneSignal } from './NetdmTopology/scene';
+import { networkViewForLevel, PlayerData as NetrunData, sceneNetrun } from './NetrunView/model';
+import { NetrunPlayerPanel } from './NetrunView/PlayerPanel';
 
 // PixiJS resizes its canvas from a ResizeObserver; when the browser coalesces a layout pass it reports
 // "ResizeObserver loop completed with undelivered notifications" as a window error, and TGUI turns any
@@ -151,10 +144,26 @@ type NodeChat = {
 type ChatProgress = Pick<NodeChat, 'visit' | 'received'>;
 type ChatOpening = { previousRead: ChatProgress | null; snapshot: ChatProgress | null };
 
+type WorkspaceAccess = {
+  mode: 'terminal' | 'immersed' | 'entity';
+  terminal: BooleanLike;
+  presence: BooleanLike;
+  netrun: BooleanLike;
+  immerse: BooleanLike;
+  surface: BooleanLike;
+  leaveRole: BooleanLike;
+};
+
+const MODE = {
+  terminal: { label: 'Терминал', icon: 'terminal' },
+  immersed: { label: 'Погружение', icon: 'plug' },
+  entity: { label: 'Сетевая сущность', icon: 'ghost' },
+} as const;
+
 /** DM sends its booleans as 0/1: render them only through `!!`. */
 type Data = {
   title: string;
-  entityRole?: BooleanLike;
+  access: WorkspaceAccess;
   terminal?: NetdmTerminalData | null;
   z: number;
   levels: number[];
@@ -177,17 +186,12 @@ type Data = {
   alarmWatch: AlarmWatch | null;
   machineCommand: MachineCommand | null;
   routePreview: RoutePreview | null;
-  immersed: BooleanLike;
-  immersionEnabled: BooleanLike;
   immersionReason: string;
   immersedSeconds?: number;
   persona: Persona | null;
   life?: { bots: LifeBot[]; activity: LifeEvent[]; operators?: LifeOperator[] } | null;
-  /**
-   * NETRUN inside this window: the same bounded projection the standalone client gets, filtered by the Host
-   * before it was sent. Null while the window has no terminal node to bind to.
-   */
-  netrun?: { panel: NetrunPanel | null; error: string | null; notice: string | null } | null;
+  /** Operator projection from the Host for the capability granted to this workspace. */
+  netrun?: NetrunData | null;
 };
 
 /**
@@ -376,7 +380,7 @@ const NodePanel = (props: {
     onSetAlarm, onCommand, hack, onHack, onHackAnswer, onHackUse, onSelectCamera,
     onDoorAction, selectedService, onSelectService } = props;
   const node = id ? view.nodes.get(id) : undefined;
-  if (!id || !node) {
+  if (!node) {
     return <Box className="NetdmDock__empty">Выберите узел на карте.</Box>;
   }
   const here = services.filter(service => service.node === id);
@@ -386,18 +390,7 @@ const NodePanel = (props: {
   const offline = isOffline(node.flags);
   const disabled = !active || stale || offline || !!current?.stale;
   const recent = activity.filter(item => item.node === id).slice(-3).reverse();
-  const travelHint = {
-    here: 'Вы на этом узле',
-    unknown: 'Узел ещё не обнаружен',
-    offline: 'Узел недоступен',
-    no_shell: 'Без точки входа',
-    stale: 'Обновите карту для перехода',
-    ready: 'Доступен переход',
-  }[travel.state];
-  const nodeStatus = stale ? 'Устарело: сведения не подтверждены'
-    : offline ? 'Нет питания или неисправен'
-      : travelHint;
-  const nodeState = stale ? 'stale' : offline ? 'offline' : travel.state;
+  const [nodeState, nodeStatus] = nodePanelStatus(stale, offline, travel);
   const serviceName = (service: Service) => ({
     'atmos.alarm': 'Панель атмосферы',
     'atmos.telemetry': 'Датчик атмосферы',
@@ -525,6 +518,19 @@ const NodePanel = (props: {
     </div>
   );
 };
+
+function nodePanelStatus(stale: boolean, offline: boolean, travel: NodeTravelChoice) {
+  if (stale) return ['stale', 'Устарело: сведения не подтверждены'];
+  if (offline) return ['offline', 'Нет питания или неисправен'];
+  return [travel.state, {
+    here: 'Вы на этом узле',
+    unknown: 'Узел ещё не обнаружен',
+    offline: 'Узел недоступен',
+    no_shell: 'Без точки входа',
+    stale: 'Обновите карту для перехода',
+    ready: 'Доступен переход',
+  }[travel.state]];
+}
 
 const RouteNodes = (props: { nodes: readonly (string | null)[]; radioLegs: readonly number[] }) => (
   <Box mt={0.5} style={{ overflowWrap: 'anywhere' }}>
@@ -1157,42 +1163,44 @@ export const NetdmSpace = () => {
   const [terminalOpened, setTerminalOpened] = useState(false);
   const [source, setSource] = useState<'device' | 'presence'>('device');
   const [devicePreset, setDevicePreset] = useState<{ id: number; line: string }>();
+  const access = data.access;
+  const mode = MODE[access?.mode ?? 'terminal'];
+  const netrun = access?.netrun ? data.netrun : null;
+  const netrunPresence = netrun?.panel?.presence;
   const [sideTab, setSideTab] = useState<SpaceTab>('node');
-  // The NETRUN tab keeps its own camera, layers and selection, exactly like the standalone client did (UI-002).
-  const [netrunTab, setNetrunTab] = useState<NetrunTabKey>('network');
-  const [netrunSelected, setNetrunSelected] = useState<number | null>(null);
-  const [netrunLayers, setNetrunLayers] = useState<NetrunLayers>(NETRUN_LAYERS);
-  // The program draft is window state as well: closing the NETRUN tab must not discard the typed source.
-  const [netrunDraft, setNetrunDraft] = useState(NETRUN_DEFAULT_SOURCE);
-  // NETRUN draws on the same physical map as the network window: pass the netDM knowledge view through.
-  const netrunNetwork = useMemo<NetworkView | undefined>(() => {
-    const rawNodes = data.nodes ?? [];
-    const rawEdges = data.edges ?? [];
-    if (!rawNodes.length) {
-      return undefined;
-    }
-    const z = Number(data.z) || 0;
-    const nodes = rawNodes
-      .map(row => ({ id: Number(row[0]), x: Number(row[1]), y: Number(row[2]), z }))
-      .filter(node => !!node.id);
-    const shown = new Set(nodes.map(node => String(node.id)));
-    const edges = rawEdges
-      .map(row => [Number(row[0]), Number(row[1])] as [number, number])
-      .filter(([a, b]) => shown.has(String(a)) && shown.has(String(b)));
-    return { levels: [z], nodes, edges };
-  }, [data.nodes, data.edges, data.z]);
-  const netrun = data.netrun ?? { panel: null, error: null, notice: null };
+  const showNetrun = sideTab === 'netrun' && !!netrun;
+  const [preferredHost, setPreferredHost] = useState<number | null>(null);
+  const [netrunLevel, setNetrunLevel] = useState<number | null>(null);
+  const netrunNetwork = netrun?.panel?.network;
+  const useNetrunMap = !!netrunNetwork && (!!netrunPresence || showNetrun);
+  const netrunLevels = netrunNetwork?.levels?.map(Number) ?? [];
+  const stationLevel = Number(data.z);
+  const mapLevel = useNetrunMap
+    ? netrunLevel !== null && netrunLevels.includes(netrunLevel) ? netrunLevel
+      : netrunLevels.includes(stationLevel) ? stationLevel : netrunLevels[0] ?? stationLevel
+    : stationLevel;
+  // The two projections have different visibility rules. Only one feeds this persistent canvas.
+  const mapView = useMemo(() => useNetrunMap ? networkViewForLevel(netrunNetwork, mapLevel) : view,
+    [useNetrunMap, netrunNetwork, mapLevel, view]);
+  const hostChoices = useMemo(() => selected ? (netrun?.panel?.hosts ?? []).filter(host => (
+    String(host.node) === selected && mapView.nodes.has(selected)
+  )) : [], [netrun?.panel?.hosts, selected, mapView]);
+  const netrunTarget = hostChoices.find(host => Number(host.host) === preferredHost) ?? hostChoices[0] ?? null;
+  const netrunOverlay = useMemo(() => sceneNetrun(useNetrunMap ? netrun?.panel ?? null : null,
+    netrunTarget ? Number(netrunTarget.host) : null), [useNetrunMap, netrun?.panel, netrunTarget]);
   const [chatOpening, setChatOpening] = useState<ChatOpening | null>(null);
   const [readChat, setReadChat] = useState<ChatProgress | null>(null);
   const showChat = sideTab === 'chat';
-  const presence = data.presence;
+  const presence = access?.presence ? data.presence : null;
   // The life payload is `list()` while the observer has no presence, and BYOND sends an empty list as `[]`:
   // `?? fallback` never fires for an array and `.activity` of a bare array is undefined, which used to crash
   // the whole window on its first render. Normalise the shape once, where it is known.
   const life = lifeOf(data.life);
   const persona = data.persona ?? presence?.persona ?? null;
-  const immersed = !!data.immersed;
-  const entityRole = !!data.entityRole;
+  const immersed = access?.mode === 'immersed';
+  const entityRole = access?.mode === 'entity';
+  const canUsePresence = !!access?.presence;
+  const canImmerse = !!access?.immerse;
   const activity = useMemo(() => countActivityNodes(life.activity), [life.activity]);
   const agents = useMemo(() => life.bots.map(bot => ({ node: bot.node, goal: bot.goal, label: bot.name })), [life.bots]);
   const operators: SceneOperator[] = useMemo(() => (life.operators ?? []).map(operator => ({
@@ -1208,8 +1216,8 @@ export const NetdmSpace = () => {
   const inside = !!presence?.presence && presence.state !== 'ended';
   const active = inside && presence.state === 'active';
   const showTerminal = sideTab === 'terminal';
-  const deviceTerminal = data.terminal;
-  const useDevice = !!deviceTerminal && source === 'device';
+  const deviceTerminal = access?.terminal ? data.terminal : null;
+  const useDevice = !!deviceTerminal && (!active || source === 'device');
   const terminalAct = useCallback((command: string, params: Record<string, unknown> = {}) => {
     act('terminal', { command, params });
   }, [act]);
@@ -1274,9 +1282,9 @@ export const NetdmSpace = () => {
   // speculatively, and the rail never opens on an empty "войдите в сеть" section.
   const dockTabs = useMemo<readonly SpaceTab[]>(() => {
     const tabs: SpaceTab[] = ['node'];
+    if (netrun) tabs.push('netrun');
     // A device terminal or an active presence both expose the shell composer.
     if (deviceTerminal || active) tabs.push('terminal');
-    if (data.netrun?.panel) tabs.push('netrun');
     if (inside) tabs.push('route');
     const terminalEvents = deviceTerminal
       ? (deviceTerminal.events?.length ?? 0) + (deviceTerminal.watches?.length ?? 0)
@@ -1286,37 +1294,34 @@ export const NetdmSpace = () => {
       tabs.push('activity');
     }
     if (inside || entityRole || life.bots.length > 0 || life.operators.length > 0
-      || !!data.immersionEnabled || !!data.persona) {
+      || canImmerse || !!data.persona) {
       tabs.push('operator');
     }
     if (chat) tabs.push('chat');
     return tabs;
-  }, [deviceTerminal, active, data.netrun, data.log, data.incidents, data.immersionEnabled, data.persona,
+  }, [deviceTerminal, active, netrun, data.log, data.incidents, canImmerse, data.persona,
     inside, watch, machineCommand, entries, life, entityRole, chat]);
   useEffect(() => {
     if (dockTabs.length && !dockTabs.includes(sideTab)) {
       setSideTab(dockTabs[0]);
     }
   }, [dockTabs, sideTab]);
-  // The minimal HUD uses only values the payload actually carries. Integrity comes from the observer's own
-  // NETRUN projection when it exists; "compute" has no such field, so no number is invented for it.
   const hudStatus = useMemo<readonly string[]>(() => {
     const parts: string[] = [];
-    if (presence) {
+    if (netrunPresence) {
+      parts.push(netrunPresence.state === 'traveling'
+        ? `В пути · ${netrunPresence.hops} пер.` : `Хост ${netrunPresence.host}`);
+    } else if (presence) {
       const state = STATE_TEXT[presence.state ?? ''] ?? presence.state ?? 'в сети';
       parts.push(data.hostNode ? `${state} · узел ${data.hostNode}` : state);
     }
-    const integrity = netrun.panel?.lives?.[0]?.integrity;
-    if (typeof integrity === 'number') {
-      parts.push(`целостность ${integrity}%`);
-    }
     if (!parts.length) {
-      const staleNodes = [...view.nodes.values()].filter(node => node.stale).length;
-      parts.push(`узлов ${view.nodes.size}`);
+      const staleNodes = [...mapView.nodes.values()].filter(node => node.stale).length;
+      parts.push(`узлов ${mapView.nodes.size}`);
       if (staleNodes > 0) parts.push(`устарело ${staleNodes}`);
     }
     return parts;
-  }, [presence, data.hostNode, netrun, view]);
+  }, [presence, data.hostNode, netrunPresence, mapView]);
   const selectTab = (tab: SpaceTab) => {
     if (tab === sideTab || !dockTabs.includes(tab)) return;
     if (tab === 'terminal') setTerminalOpened(true);
@@ -1336,8 +1341,9 @@ export const NetdmSpace = () => {
     selectTab('terminal');
   };
   const inspectMap = (node: string | null) => {
+    if (node !== selected) setPreferredHost(null);
     setSelected(node);
-    if (node && !showChat) selectTab('node');
+    if (node && !showChat && !showTerminal) selectTab(useNetrunMap && netrun ? 'netrun' : 'node');
   };
   const requestRoute = useCallback((instance: string) => {
     setSideTab('route');
@@ -1354,8 +1360,8 @@ export const NetdmSpace = () => {
     }
   }, [chatOpening, visit, received]);
   const canResume = inside && presence.state === 'suspended' && presence.reason === 'operator_away';
-  const canScan = !inside || active;
-  const shown = selected ?? data.hostNode ?? null;
+  const canScan = canUsePresence && (!inside || active);
+  const shown = selected ?? (useNetrunMap ? netrunOverlay?.presenceNode : data.hostNode) ?? null;
   const selectedTravel = useMemo(
     () => nodeTravelChoice(view, shown, data.hostNode, data.services),
     [view, shown, data.hostNode, data.services],
@@ -1395,13 +1401,16 @@ export const NetdmSpace = () => {
     && !isOffline(targetNode.flags);
   const reason = presence?.reason ? REASON_TEXT[presence.reason] ?? presence.reason : null;
   // Camera movements never imply a presence move. Only server-authorized move can do that.
+  const focusHomeNode = useNetrunMap ? netrunOverlay?.presenceNode : data.hostNode;
+  const canFocusHome = !!focusHomeNode && mapView.nodes.has(focusHomeNode);
   const focusHome = useCallback(() => {
-    if (data.hostNode && view.nodes.has(data.hostNode)) {
-      setSelected(data.hostNode);
-      setFocusTarget(data.hostNode);
+    if (canFocusHome) {
+      setPreferredHost(null);
+      setSelected(focusHomeNode);
+      setFocusTarget(focusHomeNode);
       setFocusRequest(request => request + 1);
     }
-  }, [data.hostNode, view]);
+  }, [canFocusHome, focusHomeNode]);
   const focusKnown = useCallback((id: string) => {
     if (view.nodes.has(id)) {
       setSelected(id);
@@ -1411,7 +1420,7 @@ export const NetdmSpace = () => {
   }, [view]);
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
-      if (!inside || event.altKey || event.ctrlKey || event.metaKey || event.repeat) {
+      if ((!inside && !netrunPresence) || event.altKey || event.ctrlKey || event.metaKey || event.repeat) {
         return;
       }
       const target = event.target as HTMLElement | null;
@@ -1428,6 +1437,8 @@ export const NetdmSpace = () => {
         focusHome();
       } else if (event.key === 'Escape') {
         setSelected(null);
+      } else if (useNetrunMap) {
+        return;
       } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && homeNeighbors.length > 0) {
         // Camera-only navigation among discovered one-hop neighbors.
         const step = event.key === 'ArrowRight' ? 1 : -1;
@@ -1450,7 +1461,7 @@ export const NetdmSpace = () => {
     };
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
-  }, [inside, showChat, showTerminal, focusHome, focusKnown, homeNeighbors, active, moving, routePending, selected,
+  }, [inside, netrunPresence, useNetrunMap, showChat, showTerminal, focusHome, focusKnown, homeNeighbors, active, moving, routePending, selected,
     selectedTravel, canMove, preview, act, requestRoute]);
   const send = () => {
     const trimmed = line.trim();
@@ -1497,25 +1508,33 @@ export const NetdmSpace = () => {
   );
 
   return (
-    <Window width={inside ? 1120 : 860} height={inside ? 720 : 600} title={`Сеть: ${data.title}`}>
-      <Window.Content>
+    <Window width={1120} height={700} title={`Сеть · ${data.title}`}>
+      <Window.Content className="NetdmWorkspaceShell">
         <Stack fill vertical>
           <Stack.Item>
             <header className="NetdmToolbar">
-              <div className="NetdmToolbar__status" data-state={inside ? presence?.state : 'offline'} role="status">
-                <span className="NetdmToolbar__dot" aria-hidden="true" />
-                <div className="NetdmToolbar__statusText">
-                  <strong>{inside ? STATE_TEXT[presence.state ?? ''] ?? presence.state : 'Вне сети'}</strong>
-                  {inside && (
-                    <span>
-                      {presence.state === 'moving' ? ` → ${presence.to}` : data.hostNode ? ` · Узел ${data.hostNode}` : ''}
-                    </span>
-                  )}
-                  {!!reason && <small>{reason}</small>}
+              <div className="NetdmToolbar__identity">
+                <div className="NetdmToolbar__mode"><Icon name={mode.icon} /> {mode.label}</div>
+                <div className="NetdmToolbar__status" data-state={netrunPresence
+                  ? netrunPresence.state === 'traveling' ? 'moving' : 'active'
+                  : inside ? presence?.state : 'offline'} role="status">
+                  <span className="NetdmToolbar__dot" aria-hidden="true" />
+                  <div className="NetdmToolbar__statusText">
+                    <strong>{netrunPresence
+                      ? netrunPresence.state === 'traveling' ? 'В пути' : 'NETRUN подключён'
+                      : inside ? STATE_TEXT[presence.state ?? ''] ?? presence.state : 'Вне сети'}
+                    </strong>
+                    {inside && (
+                      <span>
+                        {presence.state === 'moving' ? ` → ${presence.to}` : data.hostNode ? ` · Узел ${data.hostNode}` : ''}
+                      </span>
+                    )}
+                    {!!reason && <small>{reason}</small>}
+                  </div>
                 </div>
               </div>
               <div className="NetdmToolbar__controls">
-                {showTerminal && deviceTerminal && (
+                {showTerminal && deviceTerminal && active && (
                   <select className="NetdmToolbar__origin" aria-label="Откуда выполнять" value={source}
                     onChange={event => setSource(event.currentTarget.value === 'device' ? 'device' : 'presence')}>
                     <option value="device">С устройства</option>
@@ -1524,7 +1543,7 @@ export const NetdmSpace = () => {
                 )}
                 {!showTerminal && (
                   <>
-                    {view.nodes.size > 0 && (
+                    {!useNetrunMap && canUsePresence && view.nodes.size > 0 && (
                       <button type="button" className="NetdmToolbar__scan" disabled={!canScan}
                         onClick={() => { selectTab('node'); act('scan', { radius }); }}>
                         <Icon name="satellite-dish" /> Сканировать
@@ -1535,34 +1554,42 @@ export const NetdmSpace = () => {
                         <Icon name="sliders-h" />
                       </summary>
                       <div className="NetdmToolbar__settingsPanel">
-                        <label>
-                          Радиус сканирования
-                          <select aria-label="Радиус сканирования" value={radius}
-                            onChange={event => setRadius(Number(event.currentTarget.value))}>
-                            {[1, 2, 3, 4, 5, 6, 7, 8].map(value => <option key={value} value={value}>{value} хоп.</option>)}
-                          </select>
-                        </label>
-                        {data.levels.length > 1 && (
+                        {!useNetrunMap && canUsePresence && (
                           <label>
-                            Уровень карты
-                            <select aria-label="Уровень карты" value={data.z}
-                              onChange={event => {
-                                setSelected(null);
-                                selectTab('node');
-                                act('level', { z: Number(event.currentTarget.value) });
-                              }}>
-                              {data.levels.map(level => <option key={level} value={level}>Z{level}</option>)}
+                            Радиус сканирования
+                            <select aria-label="Радиус сканирования" value={radius}
+                              onChange={event => setRadius(Number(event.currentTarget.value))}>
+                              {[1, 2, 3, 4, 5, 6, 7, 8].map(value => <option key={value} value={value}>{value} хоп.</option>)}
                             </select>
                           </label>
                         )}
-                        {inside && !!data.hostNode && view.nodes.has(data.hostNode) && (
+                        {(useNetrunMap ? netrunLevels : data.levels).length > 1 && (
+                          <label>
+                            Уровень карты
+                            <select aria-label="Уровень карты" value={mapLevel}
+                              onChange={event => {
+                                setSelected(null);
+                                const level = Number(event.currentTarget.value);
+                                if (useNetrunMap) {
+                                  setNetrunLevel(level);
+                                } else {
+                                  selectTab('node');
+                                  act('level', { z: level });
+                                }
+                              }}>
+                              {(useNetrunMap ? netrunLevels : data.levels)
+                                .map(level => <option key={level} value={level}>Z{level}</option>)}
+                            </select>
+                          </label>
+                        )}
+                        {canFocusHome && (
                           <button type="button" title="Центрировать на себе (F)"
-                            onClick={() => { focusHome(); selectTab('node'); }}>
+                            onClick={focusHome}>
                             <Icon name="crosshairs" /> Я здесь
                           </button>
                         )}
-                        {!failure && view.nodes.size > 0 && (
-                          <button type="button" onClick={() => { selectTab('node'); setFitRequest(current => current + 1); }}>
+                        {!failure && mapView.nodes.size > 0 && (
+                          <button type="button" onClick={() => setFitRequest(current => current + 1)}>
                             <Icon name="expand" /> Вся карта
                           </button>
                         )}
@@ -1579,8 +1606,8 @@ export const NetdmSpace = () => {
                   </>
                 )}
                 <div className="NetdmToolbar__group">
-                  {immersed && (
-                    <Button icon="power-off" color="average" tooltip="Вернуться в тело у точки доступа"
+                  {!!access?.surface && (
+                    <Button as="button" type="button" icon="power-off" color="average" tooltip="Вернуться в тело у точки доступа"
                       onClick={() => act('surface')}>Выйти из погружения
                     </Button>
                   )}
@@ -1590,11 +1617,11 @@ export const NetdmSpace = () => {
                     </Button>
                   )}
                   {canResume && <Button icon="play" onClick={() => act('enter')}>Продолжить</Button>}
-                  {!inside && <Button icon="sign-in-alt" onClick={() => act('enter')}>Войти</Button>}
-                  {entityRole ? (
+                  {canUsePresence && !inside && <Button icon="sign-in-alt" onClick={() => act('enter')}>Войти</Button>}
+                  {access?.leaveRole ? (
                     <Button.Confirm icon="ghost" content="Покинуть роль" confirmContent="Вернуться к призраку?"
                       onClick={() => act('leave_role')} />
-                  ) : inside && (
+                   ) : inside && (
                     <Button.Confirm icon="sign-out-alt" content="Выйти" confirmContent="Завершить присутствие?"
                       onClick={() => act('leave')} />
                   )}
@@ -1604,23 +1631,10 @@ export const NetdmSpace = () => {
           </Stack.Item>
           <Stack.Item grow minHeight={0}>
             <Stack fill className="NetdmUnifiedGrid" data-active-tab={sideTab}>
-              <Stack.Item grow minWidth={0} position="relative" className="NetdmUnifiedGrid__map"
-                aria-hidden={showTerminal}>
-                {view.nodes.size === 0 ? (
-                  <div className="NetdmUnifiedGrid__discovery">
-                    <Icon name="satellite-dish" />
-                    <h2>Обнаружение узлов</h2>
-                    <p>
-                      {canScan ? 'Просканируйте окрестность, чтобы увидеть устройства и связи.'
-                        : 'Сканирование доступно при активном присутствии.'}
-                    </p>
-                    <Button icon="search" disabled={!canScan} onClick={() => act('scan', { radius })}>
-                      Обнаружить узлы
-                    </Button>
-                  </div>
-                ) : failure ? (
+              <Stack.Item grow minWidth={0} position="relative" className="NetdmUnifiedGrid__map">
+                {failure && mapView.nodes.size > 0 && (
                   <FallbackList
-                    view={view}
+                    view={mapView}
                     reason={failure}
                     otherPresences={otherPresences}
                     activity={activity}
@@ -1628,21 +1642,23 @@ export const NetdmSpace = () => {
                     operators={operators}
                     onSelect={inspectMap}
                     onRetry={() => setFailure(null)} />
-                ) : (
+                )}
+                {!failure && (
                   <div style={{ position: 'relative', width: '100%', height: '100%' }}>
                   <TopologyCanvas
                     playerMap
-                    deviceServices={data.services}
-                    view={view}
-                    levelKey={String(data.z)}
+                    deviceServices={useNetrunMap ? undefined : data.services}
+                    view={mapView}
+                    levelKey={String(mapLevel)}
                     selected={selected}
-                    presenceNode={inside && presence?.state !== 'moving' ? data.hostNode : null}
-                    otherPresences={otherPresences}
-                    activity={activity}
-                    agents={agents}
-                    operators={operators}
-                    route={route}
-                    signal={signal}
+                    presenceNode={!useNetrunMap && inside && presence?.state !== 'moving' ? data.hostNode : null}
+                    otherPresences={useNetrunMap ? null : otherPresences}
+                    activity={useNetrunMap ? null : activity}
+                    agents={useNetrunMap ? null : agents}
+                    operators={useNetrunMap ? null : operators}
+                    route={useNetrunMap ? null : route}
+                    signal={useNetrunMap ? null : signal}
+                    netrun={netrunOverlay}
                     filters={mapFilters}
                     fitRequest={fitRequest}
                     focusRequest={focusRequest}
@@ -1650,21 +1666,37 @@ export const NetdmSpace = () => {
                     onSelect={inspectMap}
                     onFailure={setFailure}
                     onReport={() => undefined} />
-                    <MapChrome
+                    {mapView.nodes.size > 0 && <MapChrome
                       playerMap
-                      deviceServices={data.services}
-                      level={data.z}
-                      nodeCount={view.nodes.size}
-                      linkCount={view.links.size}
-                      selected={shown ? view.nodes.get(shown) : undefined}
-                      view={view}
+                      deviceServices={useNetrunMap ? undefined : data.services}
+                      level={mapLevel}
+                      nodeCount={mapView.nodes.size}
+                      linkCount={mapView.links.size}
+                      selected={shown ? mapView.nodes.get(shown) : undefined}
+                      view={mapView}
                       statusLine={hudStatus}
                       showLegend={showMapLegend}
-                      onToggleLegend={() => setShowMapLegend(value => !value)} />
+                      onToggleLegend={() => setShowMapLegend(value => !value)} />}
+                  </div>
+                )}
+                {mapView.nodes.size === 0 && (
+                  <div className="NetdmUnifiedGrid__discovery" style={{ position: 'absolute', inset: 0 }}>
+                    <Icon name="satellite-dish" />
+                    <h2>Известных узлов пока нет</h2>
+                    {!useNetrunMap && canUsePresence && (
+                      <>
+                        <p>{canScan ? 'Просканируйте окрестность, чтобы увидеть устройства и связи.'
+                          : 'Сканирование доступно при активном присутствии.'}
+                        </p>
+                        <Button icon="search" disabled={!canScan} onClick={() => act('scan', { radius })}>
+                          Обнаружить узлы
+                        </Button>
+                      </>
+                    )}
                   </div>
                 )}
               </Stack.Item>
-              <Stack.Item minHeight={0} minWidth={0} shrink={0} basis="clamp(248px, 36vw, 376px)">
+              <Stack.Item minHeight={0} minWidth={0} shrink={0}>
                 <NetdmSpaceDock tab={sideTab} onTab={selectTab} unread={unread} tabs={dockTabs}
                   routeActive={moving || !!preview}
                   activityActive={!!watch}
@@ -1673,21 +1705,16 @@ export const NetdmSpace = () => {
                     : sideTab === 'operator' && entityRole ? 'Сущность'
                     : sideTab === 'netrun' ? 'NETRUN'
                     : sideTab === 'chat' && chat ? (chat.channel ? 'Общий канал' : `Чат узла ${chat.node}`) : undefined}>
-                  {sideTab === 'netrun' && (
-                    <NetrunContent
+                  {showNetrun && netrun && (
+                    <NetrunPlayerPanel
                       data={netrun}
                       act={(action, params) => act(`netrun_${action}`, params)}
-                      tab={netrunTab}
-                      onTab={setNetrunTab}
-                      selected={netrunSelected}
-                      onSelect={setNetrunSelected}
-                      layers={netrunLayers}
-                      onLayers={setNetrunLayers}
-                      draft={netrunDraft}
-                      onDraft={setNetrunDraft}
-                      network={netrunNetwork}
+                      hosts={hostChoices}
+                      selected={netrunTarget}
+                      onSelect={setPreferredHost}
                     />
-                  )}                  {sideTab === 'node' && (
+                  )}
+                  {sideTab === 'node' && (
                     <NodePanel
                       key={shown ?? 'unknown'}
                       view={view}
@@ -1762,8 +1789,8 @@ export const NetdmSpace = () => {
                         persona={persona}
                         bots={life.bots}
                         operators={life.operators ?? []}
-                        immersed={data.immersed}
-                        enabled={data.immersionEnabled}
+                        immersed={immersed}
+                        enabled={canImmerse}
                         onPersona={(name, signature, status, colour) => act('persona', { name, signature, status, colour })}
                         onImmerse={() => act('immerse')}
                         onSummon={goal => act('call_agent', { goal })} />

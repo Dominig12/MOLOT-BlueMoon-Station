@@ -36,6 +36,16 @@
 	/// Network identity the actions travel as; null until the device is on the network.
 	var/endpoint_id
 	var/endpoint_generation = 0
+	var/operator_session = 0
+	/// D-033: monotonic intent number shared by manual actions and presets of this operator session.
+	var/intent_counter = 0
+	var/operator_stream
+	var/operator_entered = FALSE
+	/// Enter and leave keep the workspace claimed until the Host confirms the transition.
+	var/operator_transition
+	var/operator_mode = FALSE
+	var/datum/weakref/terminal_ref
+	var/datum/weakref/node_ref
 
 /datum/netrun_client/New(mob/user)
 	owner = user
@@ -43,6 +53,9 @@
 	principal = netrun_principal_of(user)
 
 /datum/netrun_client/Destroy()
+	if(operator_mode && operator_session && SSnetdm_observe?.netrun?.unbind_operator(src))
+		SSnetdm_observe.services?.control("netrun_presence", list("action" = "leave", "principal" = principal,
+			"endpoint" = endpoint_id, "generation" = endpoint_generation, "session" = operator_session), null)
 	owner = null
 	owner_client = null
 	device_ref = null
@@ -94,13 +107,15 @@
 	qdel(src)
 
 /datum/netrun_client/ui_data(mob/user)
-	// The window drives its own refresh: closed windows send nothing, open ones send one request per interval.
-	if(world.time >= next_poll)
+	// The entry state comes from the local endpoint. A projection is useful only after joining NETRUN.
+	if((!operator_mode || operator_entered) && world.time >= next_poll)
 		request_panel()
 	return list(
 		"panel" = panel,
 		"error" = error,
 		"notice" = notice,
+		"entryHost" = operator_mode ? netrun_execution_host()?["id"] : null,
+		"ready" = operator_mode ? !!operator_endpoint() && !operator_transition : null,
 	)
 
 /datum/netrun_client/ui_act(action, list/params, datum/tgui/ui, datum/ui_state/state)
@@ -130,6 +145,21 @@
 /datum/netrun_client/proc/execute(list/params)
 	var/action_id = params["action"]
 	var/target = text2num(params["target"])
+	if(operator_mode)
+		if(!(action_id in list("net.scan", "device.door.open", "device.door.close")))
+			return TRUE
+		if(action_id != "net.scan" && !target)
+			return TRUE
+		var/list/operator_payload = operator_request()
+		if(!operator_payload)
+			return TRUE
+		operator_payload["operator"] = TRUE
+		operator_payload["action"] = action_id
+		operator_payload["target"] = target
+		if(action_id != "net.scan")
+			operator_payload["doorAccess"] = SSnetdm_observe.netrun.can_control_door(target, operator_user())
+		operator_payload["intent"] = ++intent_counter
+		return send_operator("netrun_execute", operator_payload, CALLBACK(src, PROC_REF(on_action), operator_session))
 	if(!istext(action_id) || !target)
 		return TRUE
 	var/datum/controller/subsystem/netdm_observe/network = SSnetdm_observe
@@ -150,7 +180,7 @@
 	if(endpoint_id)
 		payload["endpoint"] = endpoint_id
 		payload["generation"] = endpoint_generation
-	if(!network.services.control("netrun_execute", payload, CALLBACK(src, PROC_REF(on_action))))
+	if(!network.services.control("netrun_execute", payload, CALLBACK(src, PROC_REF(on_action), 0)))
 		notice = "Канал занят, повторю позже."
 		return TRUE
 	return TRUE
@@ -291,7 +321,29 @@
 /datum/netrun_client/proc/travel(list/params)
 	var/verb = params["mode"]
 	var/destination = text2num(params["target"])
-	if(!istext(verb) || (verb != "leave" && !destination))
+	if(!(verb in list("enter", "move", "abort", "leave")) || (verb == "move" && !destination))
+		return TRUE
+	if(operator_mode)
+		var/list/operator_payload = operator_request(verb == "enter")
+		if(!operator_payload)
+			return TRUE
+		operator_payload["action"] = verb
+		if(verb == "enter")
+			var/list/entry = netrun_execution_host()
+			if(!entry || !SSnetdm_observe.netrun.bind_operator(src))
+				notice = "Вход недоступен с этого терминала."
+				return TRUE
+			operator_payload["host"] = entry["id"]
+			operator_payload["session"] = operator_session
+		else if(verb == "move")
+			operator_payload["destination"] = destination
+		if(verb == "enter" || verb == "leave")
+			operator_transition = verb
+		if(!SSnetdm_observe.services.control("netrun_presence", operator_payload, CALLBACK(src, PROC_REF(on_operator_presence), operator_session, verb)))
+			operator_transition = null
+			if(verb == "enter" && !operator_entered)
+				clear_operator_session()
+			notice = "Канал занят. Повторите позже."
 		return TRUE
 	if(!SSnetdm_observe?.services)
 		notice = "Сеть недоступна."
@@ -320,17 +372,35 @@
 		return TRUE
 	return TRUE
 
+/datum/netrun_client/proc/on_operator_presence(sequence, verb, list/reply)
+	if(QDELETED(src) || sequence != operator_session)
+		return
+	if(verb == operator_transition)
+		operator_transition = null
+	var/accepted = reply?["ok"]
+	if(reply?["result"]?["reason"] == "stale_operator_session" || (verb == "leave" && accepted) || (verb == "enter" && !accepted && !operator_entered))
+		clear_operator_session()
+	else if(verb == "enter" && accepted)
+		operator_entered = TRUE
+	on_presence(reply)
+
 /datum/netrun_client/proc/on_presence(list/reply)
 	if(QDELETED(src) || !islist(reply))
 		return
 	var/list/result = reply["result"]
-	if(!reply["ok"] || !islist(result))
+	if(!islist(result))
 		notice = "Сеть отказала: [reply["error"] || "нет ответа"]"
 		SStgui.update_uis(src)
 		return
 	switch(result["status"])
 		if("ok")
-			notice = result["state"] == "traveling" ? "В пути: [result["hops"]] переходов." : "Присутствие активно."
+			switch(result["state"])
+				if("traveling")
+					notice = "В пути: [result["hops"]] переходов."
+				if("absent")
+					notice = "Сессия завершена."
+				else
+					notice = "Присутствие активно."
 		if("already_there")
 			notice = "Вы уже здесь."
 		if("no_transport")
@@ -338,7 +408,7 @@
 		if("no_route")
 			notice = "Маршрут недоступен."
 		if("busy")
-			notice = "Вы уже в пути."
+			notice = result["reason"] == "other_device" ? "Сессия уже открыта на другом устройстве." : "Вы уже в пути."
 		if("host_unavailable")
 			notice = "Этот хост не принимает присутствие."
 		else
@@ -346,14 +416,26 @@
 	next_poll = 0
 	SStgui.update_uis(src)
 
-/datum/netrun_client/proc/on_action(list/reply)
-	if(QDELETED(src) || !islist(reply))
+/datum/netrun_client/proc/on_action(sequence, list/reply)
+	if(QDELETED(src) || sequence != operator_session || !islist(reply))
 		return
 	var/list/result = reply["result"]
 	if(!reply["ok"] || !islist(result))
 		notice = "Сеть отказала: [reply["error"] || "нет ответа"]"
 		return
-	notice = "Итог: [result["status"]]"
+	switch(result["status"])
+		if("accepted")
+			notice = "Команда принята. Ждём результат устройства."
+		if("committed", "ok")
+			// The Host's outcome, not our own optimism: a committed action reports what the world answered
+			// when it provides a result (status alone is the fallback). See status.md §24.
+			notice = "Итог: [result["result"] || result["status"]]"
+		if("forbidden")
+			notice = "У этого оператора нет доступа к устройству."
+		if("unknown_outcome")
+			notice = "Исход действия не подтверждён."
+		else
+			notice = "Сеть отказала: [result["reason"] || result["status"]]"
 	next_poll = 0
 	SStgui.update_uis(src)
 
@@ -387,44 +469,141 @@
 	if(endpoint_id)
 		payload["endpoint"] = endpoint_id
 		payload["generation"] = endpoint_generation
-	if(!network.services.control("netrun_program", payload, CALLBACK(src, PROC_REF(on_program))))
+	if(!network.services.control("netrun_program", payload, CALLBACK(src, PROC_REF(on_program), 0)))
 		notice = "Канал занят, повторю позже."
 		return TRUE
 	return TRUE
 
-/datum/netrun_client/proc/on_program(list/reply)
-	if(QDELETED(src) || !islist(reply))
+/datum/netrun_client/proc/on_program(sequence, list/reply)
+	if(QDELETED(src) || sequence != operator_session || !islist(reply))
 		return
 	var/list/result = reply["result"]
 	if(!reply["ok"] || !islist(result))
 		notice = "Программа отклонена: [reply["error"] || "нет ответа"]"
 		return
-	notice = "Программа запущена: [result["name"] || result["status"]]"
+	if(result["status"] == "duplicate")
+		notice = "Запуск уже принят. Процесс [result["process"]]."
+	else
+		notice = "Программа запущена: [result["name"] || result["status"]]"
 	next_poll = 0
 	SStgui.update_uis(src)
 
-/// The digital host this window acts from: the one declared for the device it was opened on.
+/// The entry and compute host stays on the device while the operator's presence moves.
 /datum/netrun_client/proc/netrun_execution_host()
 	var/datum/netrun_adapter/adapter = SSnetdm_observe?.netrun
-	if(!adapter || !device_instance)
+	if(!adapter)
 		return null
+	if(operator_mode)
+		var/datum/netdm_terminal/terminal = terminal_ref?.resolve()
+		var/datum/node = node_ref?.resolve()
+		device_instance = adapter.instance_for_node(node) || adapter.instance_for_node(terminal?.shell_provider())
+		if(!device_instance)
+			return null
 	return adapter.host_of(device_instance)
 
 /// Binds the window to the device it was opened from and to the operator's network identity.
-/datum/netrun_client/proc/bind_device(datum/netdm_service_lane/lane, atom/device, datum/node, instance)
+/datum/netrun_client/proc/bind_device(datum/netdm_service_lane/lane, atom/device, datum/node, instance, datum/netdm_terminal/terminal)
 	if(device)
 		device_ref = WEAKREF(device)
 	device_instance = instance
+	if(terminal)
+		operator_mode = TRUE
+		terminal_ref = WEAKREF(terminal)
+	if(node)
+		node_ref = WEAKREF(node)
 	var/datum/netdm_service_endpoint/endpoint = lane?.endpoint_for(node)
 	if(endpoint)
 		endpoint_id = endpoint.id
 		endpoint_generation = endpoint.generation
 	return endpoint
 
+/// The terminal validates this operator as long as it is powered, reachable and usable by the same client.
+/datum/netrun_client/proc/operator_user()
+	var/mob/living/user = owner
+	var/datum/netdm_terminal/terminal = terminal_ref?.resolve()
+	if(!istype(user) || !user.client || user.client != owner_client || !terminal?.can_submit())
+		return null
+	if(terminal.ui_status(user, terminal.ui_state(user)) != UI_INTERACTIVE)
+		return null
+	var/obj/machinery/power/apc/apc = device_ref?.resolve()
+	if(istype(apc) && apc.netdm_state() != NETDM_STATE_UP)
+		return null
+	return user
+
+/datum/netrun_client/proc/operator_endpoint()
+	var/datum/node = node_ref?.resolve()
+	var/datum/netdm_service_endpoint/endpoint = SSnetdm_observe?.services?.by_node[node]
+	return endpoint?.attached_node ? endpoint : null
+
+/datum/netrun_client/proc/clear_operator_session()
+	SSnetdm_observe?.netrun?.unbind_operator(src)
+	operator_session = 0
+	intent_counter = 0
+	operator_entered = FALSE
+	operator_transition = null
+	operator_stream = null
+	panel = null
+	error = null
+	next_poll = 0
+
+/datum/netrun_client/proc/sync_operator_endpoint()
+	var/datum/netdm_service_endpoint/endpoint = operator_endpoint()
+	var/stream = SSnetdm_observe?.bridge?.stream_id
+	var/same_endpoint = endpoint && endpoint_id == endpoint.id && endpoint_generation == endpoint.generation
+	if(operator_session && (operator_stream != stream || !same_endpoint))
+		clear_operator_session()
+		notice = "Подключение изменилось. Войдите в NETRUN снова."
+	return endpoint
+
+/datum/netrun_client/proc/blocks_shell_presence()
+	if(operator_session)
+		sync_operator_endpoint()
+	return !!operator_session
+
+/datum/netrun_client/proc/operator_request(entering = FALSE)
+	if(!operator_user())
+		notice = "Терминал больше недоступен."
+		return null
+	var/datum/netdm_service_endpoint/endpoint = sync_operator_endpoint()
+	if(!endpoint)
+		notice = "Терминал ещё подключается к сети."
+		return null
+	if(operator_transition)
+		notice = "Дождитесь ответа сети."
+		return null
+	if(!entering && !operator_session)
+		notice = "Сначала войдите в NETRUN."
+		return null
+	endpoint_id = endpoint.id
+	endpoint_generation = endpoint.generation
+	operator_stream = SSnetdm_observe?.bridge?.stream_id
+	return list("principal" = principal, "endpoint" = endpoint_id, "generation" = endpoint_generation,
+		"session" = operator_session)
+
+/datum/netrun_client/proc/send_operator(operation, list/payload, datum/callback/callback)
+	if(!SSnetdm_observe?.services?.control(operation, payload, callback))
+		notice = "Канал занят. Повторите позже."
+	return TRUE
+
+/datum/netrun_client/proc/start_preset(list/params)
+	var/preset = params["action"]
+	var/target = text2num(params["target"])
+	if(!operator_mode || !(preset in list("open", "close")) || !target)
+		return TRUE
+	var/list/payload = operator_request()
+	if(!payload)
+		return TRUE
+	payload["preset"] = preset
+	payload["target"] = target
+	payload["doorAccess"] = SSnetdm_observe.netrun.can_control_door(target, operator_user())
+	payload["intent"] = ++intent_counter
+	return send_operator("netrun_program", payload, CALLBACK(src, PROC_REF(on_program), operator_session))
+
 /// Asks the Host for one projection. FALSE when the network cannot take the request right now.
 /datum/netrun_client/proc/request_panel()
-	next_poll = world.time + NETRUN_CLIENT_REFRESH
 	var/datum/controller/subsystem/netdm_observe/network = SSnetdm_observe
+	var/datum/netdm_service_endpoint/endpoint = operator_mode ? sync_operator_endpoint() : null
+	next_poll = world.time + NETRUN_CLIENT_REFRESH
 	if(!network)
 		error = "Сеть ещё не инициализирована."
 		return FALSE
@@ -437,13 +616,20 @@
 		"actions" = NETRUN_CLIENT_ACTIONS,
 		"operations" = NETRUN_CLIENT_OPERATIONS,
 	)
-	if(!network.services.control("netrun_panel", payload, CALLBACK(src, PROC_REF(on_panel))))
+	if(operator_mode)
+		payload["operator"] = TRUE
+		payload["session"] = operator_session
+		if(endpoint && operator_user())
+			payload["endpoint"] = endpoint.id
+			payload["generation"] = endpoint.generation
+	if(!network.services.control("netrun_panel", payload,
+		CALLBACK(src, PROC_REF(on_panel), operator_session, network.bridge?.stream_id)))
 		error = "Канал занят, повторю позже."
 		return FALSE
 	return TRUE
 
-/datum/netrun_client/proc/on_panel(list/reply)
-	if(QDELETED(src))
+/datum/netrun_client/proc/on_panel(sequence, stream, list/reply)
+	if(QDELETED(src) || stream != SSnetdm_observe?.bridge?.stream_id || sequence != operator_session)
 		return
 	if(!islist(reply) || !reply["ok"])
 		var/reason = islist(reply) ? reply["error"] : null
@@ -453,6 +639,9 @@
 	if(!islist(result))
 		error = "Некорректный ответ сети."
 		return
+	if(operator_mode && operator_entered && text2num(result["operatorSession"]) != operator_session)
+		clear_operator_session()
+		notice = "Сессия завершилась. Войдите в NETRUN снова."
 	panel = result
 	error = null
 	SStgui.update_uis(src)
@@ -474,40 +663,12 @@
 #undef NETRUN_CLIENT_OPERATIONS
 
 
-/**
- * Opens the NETRUN window from a PDA that is already on the network. The window acts as the owner of the
- * device: it declares the device's host, gives the operator the rights of its own equipment and shows what
- * that operator may see.
- */
+/// Opens the same operator workspace as the network terminal action.
 /obj/item/modular_computer/pda/verb/netrun_console()
 	set name = "NETRUN"
 	set category = "Object"
 	set src in usr
 	if(!usr || usr.incapacitated())
 		return
-	// The window belongs to the operator holding the device: without it, nothing would open at all.
-	if(!usr.is_holding(src))
-		to_chat(usr, span_warning("Возьмите устройство в руки."))
-		return
-	var/datum/controller/subsystem/netdm_observe/network = SSnetdm_observe
-	if(!network?.observing())
-		to_chat(usr, span_warning("Сеть недоступна на этом устройстве."))
-		return
-	var/datum/netdm_service_lane/lane = network.services
-	if(!lane)
-		to_chat(usr, span_warning("Сетевой канал ещё не готов."))
-		return
-	var/datum/netrun_adapter/adapter = network.netrun
-	if(!adapter)
-		to_chat(usr, span_warning("Цифровой слой ещё не готов."))
-		return
-	var/datum/node = adapter.node_for_device(src)
-	var/instance = adapter.instance_for_node(node)
-	if(!node || !instance)
-		to_chat(usr, span_warning("Устройство не публикует сетевых сервисов."))
-		return
-	var/datum/netrun_client/window = new(usr)
-	window.bind_device(lane, src, node, instance)
-	var/principal = window.principal
-	adapter.grant_operator(lane, principal, instance)
-	window.ui_interact(usr)
+	if(!open_netdm_terminal(usr))
+		to_chat(usr, span_warning("Возьмите включённое сетевое устройство в руки."))

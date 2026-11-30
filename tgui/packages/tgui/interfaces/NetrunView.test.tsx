@@ -6,15 +6,18 @@ import { Data } from './NetrunView/model';
 // The map is the shared Pixi canvas; a DOM stub keeps these tests on the NETRUN overlay contract and
 // exposes exactly the two interactions the window needs: node selection and host badges.
 jest.mock('./NetdmTopology', () => ({
-  TopologyCanvas: ({ view, netrun, onSelect }: any) => (
-    <div aria-label="Карта сети">
+  TopologyCanvas: ({ view, netrun, onSelect, viewport, onViewport }: any) => (
+    <div aria-label="Карта сети" data-camera={viewport ? `${viewport.x},${viewport.y},${viewport.scale}` : 'none'}>
+      <button type="button" aria-label="Изменить камеру" onClick={() => onViewport?.({ x: 7, y: 9, scale: 2 })}>
+        camera
+      </button>
       {[...view.nodes.keys()].map((id: string) => (
-        <button key={id} aria-label={`Узел ${id}`} onClick={() => onSelect(id)}>
+        <button key={id} type="button" aria-label={`Узел ${id}`} onClick={() => onSelect(id)}>
           {id}
         </button>
       ))}
       {(netrun?.hosts ?? []).map((host: any) => (
-        <button key={host.host} aria-label={`Хост ${host.name || host.hostClass}`} onClick={() => onSelect(host.node)}>
+        <button key={host.host} type="button" aria-label={`Хост ${host.name || host.hostClass}`} onClick={() => onSelect(host.node)}>
           {host.name || host.hostClass}
         </button>
       ))}
@@ -28,9 +31,9 @@ const panel = (overrides: Partial<Data['panel']> = {}) => ({
   principal: 7,
   hosts: [
     {
-      host: 1,
+      host: '1',
       name: 'deck.1',
-      node: 5,
+      node: '5',
       hostClass: 'Cyberdeck',
       level: 'identified',
       confidence: 100,
@@ -42,9 +45,9 @@ const panel = (overrides: Partial<Data['panel']> = {}) => ({
       identified: true,
     },
     {
-      host: 2,
+      host: '2',
       name: '',
-      node: 6,
+      node: '6',
       hostClass: 'Relay',
       level: 'observed',
       confidence: 80,
@@ -63,7 +66,7 @@ const panel = (overrides: Partial<Data['panel']> = {}) => ({
       { id: 5, x: 10, y: 10, z: 1 },
       { id: 6, x: 20, y: 10, z: 1 },
     ],
-    edges: [[5, 6] as [number, number]],
+    edges: [{ a: '5', b: '6' }],
   },
   actions: [
     {
@@ -152,6 +155,15 @@ it('shows the core, its integrity and the three operations it supports', () => {
   expect(act).toHaveBeenCalledWith('life', { action: 'migrate', target: 1 });
 });
 
+it('carries a compact HUD of the core, its integrity and the program count on every tab (UI-004)', () => {
+  const core = { identity: 9, host: 2, state: 'degraded', integrity: 40, control: 3, migrating: false, destination: 0 };
+  renderWindow({ panel: panel({ lives: [core] }) as Data['panel'], error: null, notice: null });
+  expect(screen.getByText(/Ядро: degraded · целостность 40%/)).toBeTruthy();
+  expect(screen.getByText(/программ: 1/)).toBeTruthy();
+  fireEvent.click(screen.getByText('События'));
+  expect(screen.getByText(/Ядро: degraded · целостность 40%/)).toBeTruthy();
+});
+
 it('offers to create a core when the observer has none', () => {
   const act = jest.fn();
   render(<NetrunWindow data={{ panel: panel(), error: null, notice: null }} act={act} />);
@@ -214,6 +226,8 @@ test('вкладка «Хосты» перечисляет данные и от�
   fireEvent.click(screen.getByText('Хосты'));
   expect(screen.getByText('Cyberdeck')).toBeTruthy();
   expect(screen.getByText('1 мин')).toBeTruthy();
+  fireEvent.click(screen.getByText('deck.1'));
+  expect(screen.getByText('Выбранный хост')).toBeTruthy();
 });
 
 test('вкладка «Программы» не даёт запустить действие без выбранного хоста', () => {
@@ -323,4 +337,44 @@ test('черновик программы переживает переключ�
   expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
     'program "Draft"\nstop',
   );
+});
+test('уровень и камера карты переживают переключение вкладок (UI-002)', () => {
+  renderWindow({
+    panel: panel({
+      network: {
+        levels: [1, 2],
+        nodes: [{ id: '5', x: 10, y: 10, z: 1 }, { id: '7', x: 90, y: 90, z: 2 }],
+        edges: [],
+      },
+    }) as Data['panel'],
+    error: null,
+    notice: null,
+  });
+  fireEvent.click(screen.getByText('Z2'));
+  expect(screen.getByLabelText('Узел 7')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Изменить камеру'));
+  expect(screen.getByLabelText('Карта сети').getAttribute('data-camera')).toBe('7,9,2');
+  fireEvent.click(screen.getByText('Хосты'));
+  expect(screen.queryByLabelText('Карта сети')).toBeNull();
+  fireEvent.click(screen.getByText('Сеть'));
+  expect(screen.getByLabelText('Карта сети').getAttribute('data-camera')).toBe('7,9,2');
+  expect(screen.getByLabelText('Узел 7')).toBeTruthy();
+  expect(screen.queryByLabelText('Узел 5')).toBeNull();
+});
+test('карта объясняет состояние без цвета и показывает усечение знаний (UI-002/UI-003)', () => {
+  const data = panel({
+    knowledge: { known: 7, stale: 2, total: 42 },
+    hosts: [
+      { ...panel().hosts[0], available: true, stale: true, alert: 'lockdown' },
+      { ...panel().hosts[1], available: false, stale: false },
+    ],
+  } as Partial<Data['panel']>);
+  renderWindow({ panel: data as Data['panel'], error: null, notice: null });
+  expect(screen.getByText(/Пунктирное кольцо/)).toBeTruthy();
+  // The map counter and the new window HUD both state the known-host count; the map line must still exist.
+  expect(screen.getAllByText(/известно: 7 из 42/).length).toBeGreaterThanOrEqual(1);
+  expect(screen.getAllByText(/устарело: 2/).length).toBeGreaterThanOrEqual(1);
+  expect(screen.getByText(/× — хост недоступен/)).toBeTruthy();
+  expect(screen.getAllByText(/недоступно: 1/).length).toBeGreaterThanOrEqual(1);
+  expect(screen.getAllByText(/тревога: 1/).length).toBeGreaterThanOrEqual(1);
 });

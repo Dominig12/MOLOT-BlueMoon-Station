@@ -438,6 +438,7 @@
 #include "mod_suit_fixes.dm"
 #include "modular_map_loader.dm" //SPLURT EDIT
 #include "nightshift.dm"
+#include "netdm_background_service.dm"
 #include "netdm_observe.dm"
 #include "netrun_client_life.dm"
 #include "northstar.dm"

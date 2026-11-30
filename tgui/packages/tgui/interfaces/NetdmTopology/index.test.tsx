@@ -29,6 +29,8 @@ const fakeScene = (): jest.Mocked<TopologyScene> => ({
   setSignal: jest.fn(),
   setFilters: jest.fn(),
   fit: jest.fn(),
+  viewport: jest.fn(() => ({ x: 0, y: 0, scale: 1 })),
+  setViewport: jest.fn(),
   destroy: jest.fn(),
 });
 
@@ -102,6 +104,27 @@ test('отчёт drawn уходит, когда в сцену впервые п�
   expect(rendererReports()).toHaveLength(2);
   expect(rendererReports()[1]).toMatchObject({ event: 'drawn', nodes: 2, links: 1, level: '2' });
   expect(rendererReports()[1].updateMs).toEqual(expect.any(Number));
+});
+
+test('сохранённая камера применяется к первому уровню сцены', async () => {
+  const scene = fakeScene();
+  mockedCreate.mockResolvedValue(scene);
+  const viewport = { x: 7, y: 9, scale: 2 };
+  render(<TopologyCanvas
+    view={parseView(baseData)}
+    levelKey="netrun-2"
+    selected={null}
+    filters={{ radio: true, devices: true }}
+    fitRequest={2}
+    viewport={viewport}
+    onSelect={jest.fn()}
+    onFailure={jest.fn()}
+    onReport={jest.fn()}
+  />);
+  await flush(async () => {});
+  expect(scene.setViewport).toHaveBeenCalledWith(viewport, 'netrun-2');
+  expect(scene.setViewport.mock.invocationCallOrder[0]).toBeLessThan(scene.update.mock.invocationCallOrder[0]);
+  expect(scene.fit).not.toHaveBeenCalled();
 });
 
 test('игровая карта передаёт состояние операции на существующую сцену', async () => {

@@ -77,6 +77,26 @@
 
 Ознакомьтесь с [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
+## netDM / NETRUN (адаптер ядра)
+
+Этот checkout содержит игровую часть сетевого ядра netDM и цифрового мира NETRUN. Ядро, каноническая
+документация и очередь задач находятся в соседнем checkout `netDM-core`; здесь — только игровая интеграция.
+
+- **Адаптер и мост:** `code/modules/netdm/` — Win32-мост BYOND↔Host (`netdm_bridge.dm`, `netdm_bridge_ops.g.dm`),
+  общий диспетчер эффектов (`netdm_services.dm` — блок генерируется из `netDM-core/dm/netdm_services.dm`),
+  сервисные линии/тени устройств, NETRUN-адаптер и клиент (`netrun_adapter.dm`, `netrun_client.dm`).
+  Окна: TGUI `tgui/packages/tgui/interfaces/{NetrunView,NetdmSpace,NetdmTerminal,NetdmTopology*}`.
+- **Сборка DMB:** обычная `Build.bat` собирает `tgstation.dmb`; для живой проверки с netDM используется
+  герметичная сборка из ядра:
+  `pwsh scripts/build-bluemoon-unit-dmb.ps1 -GameRepository ..\MOLOT-BlueMoon-Station -BuildDirectory TestResults\audit\dmb`
+  (BYOND 516.1688, Windows; мост — i686 MinGW DLL из `native/byond/build.ps1`).
+- **Фокусные живые тесты:** `pwsh scripts/test-bluemoon-unit.ps1 -BuildDirectory TestResults\audit\dmb -BridgeDll <путь к netdm_byond.dll> -TestList <файл со списком /datum/unit_test/...>`;
+  весь набор — `scripts/repeat-live-suite.ps1`. Браузерный рендер сцены NETRUN:
+  `pwsh scripts/test-netdm-scene-browser.ps1`. TGUI: `node .yarn/releases/yarn-4.18.1.cjs tsc --noEmit` и
+  `jest 'packages/tgui/interfaces/(Netdm|Netrun)'`.
+- **Документация:** канон — `netDM-core/docs/netrun/` (архитектура, контракты, ADR, политика агентов);
+  порядок совместной диагностики — `netDM-core/docs/netrun/station-diagnostics.md`; локальные журналы игры —
+  `docs/agent/`. Пара SHA и состояние задач фиксируются только в `netDM-core/docs/agent/`.
 ## ЛИЦЕНЗИЯ
 
 Весь код после коммита [commit 333c566b88108de218d882840e61928a9b759d8f on 2014/31/12 at 4:38 PM PST](https://github.com/tgstation/tgstation/commit/333c566b88108de218d882840e61928a9b759d8f) лицензирован под [GNU AGPL v3](http://www.gnu.org/licenses/agpl-3.0.html).

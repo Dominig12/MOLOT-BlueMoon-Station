@@ -3,17 +3,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { useBackend } from '../backend';
 import { Box, Button, Icon, NoticeBox, ProgressBar, Section, Stack, Table, TextArea } from '../components';
 import { Window } from '../layouts';
-import { NetrunNetworkMap } from './NetrunView/NetworkMap';
 import {
   ActionView,
   AgentView,
   availableTabs,
+  BackupView,
   Data,
   DEFAULT_LAYERS,
   findHost,
   formatAge,
   formatCooldown,
-  BackupView,
   HostView,
   LifeView,
   MapLayers,
@@ -26,10 +25,11 @@ import {
   summarise,
   TabKey,
   TABS,
-  TrafficView,
   trafficRows,
   trafficState,
+  TrafficView,
 } from './NetrunView/model';
+import { MapCamera, NetrunNetworkMap } from './NetrunView/NetworkMap';
 
 type Act = (action: string, params?: Record<string, unknown>) => void;
 
@@ -288,7 +288,7 @@ const HostContext = ({
       </Table.Row>
       <Table.Row>
         <Table.Cell color="label">Питание</Table.Cell>
-        <Table.Cell>{host.available ? 'в норме' : 'нет питания'}</Table.Cell>
+        <Table.Cell>{host.available ? 'доступен' : 'недоступен'}</Table.Cell>
       </Table.Row>
       <Table.Row>
         <Table.Cell color="label">Буфер</Table.Cell>
@@ -314,7 +314,7 @@ const HostContext = ({
         fluid
         icon="walking"
         content={presence ? 'Идти сюда' : 'Войти'}
-        disabled={presence?.host === host.host && presence?.state === 'idle'}
+        disabled={Number(presence?.host) === Number(host.host) && presence?.state === 'idle'}
         onClick={onTravel}
       />
     )}
@@ -368,7 +368,7 @@ const HostsTab = ({
     {hosts.map(host => (
       <Table.Row key={host.host} className="candystripe">
         <Table.Cell>
-          <Button fluid selected={selected === host.host} onClick={() => onSelect(host.host)}>
+          <Button fluid selected={selected === Number(host.host)} onClick={() => onSelect(Number(host.host))}>
             {host.name || `${host.hostClass} #${host.host}`}
           </Button>
         </Table.Cell>
@@ -604,7 +604,7 @@ const TrafficTab = ({ traffic }: { traffic: TrafficView[] }) => {
   );
 };
 
-const EventsTab = ({ operations }: { operations: OperationView[] }) => (  <Table>
+const EventsTab = ({ operations }: { operations: OperationView[] }) => (<Table>
     <Table.Row header>
       <Table.Cell>Операция</Table.Cell>
       <Table.Cell>Итог</Table.Cell>
@@ -626,7 +626,7 @@ const EventsTab = ({ operations }: { operations: OperationView[] }) => (  <Table
         </Table.Cell>
       </Table.Row>
     )}
-  </Table>
+                                                                        </Table>
 );
 
 /**
@@ -646,6 +646,8 @@ export const NetrunContent = ({
   network,
   draft,
   onDraft,
+  camera,
+  onCamera,
 }: {
   data: Data;
   act: Act;
@@ -658,10 +660,14 @@ export const NetrunContent = ({
   network?: NetworkView;
   draft: string;
   onDraft: (text: string) => void;
+  camera: MapCamera;
+  onCamera: (camera: MapCamera) => void;
 }) => {
   const panel = data.panel;
   const host = findHost(panel, selected);
   const hud = summarise(panel);
+  const core = panel?.lives?.[0];
+  const programs = panel?.programs?.length ?? 0;
   const tabs = useMemo(() => availableTabs(panel), [panel]);
   // Hiding a panel must not leave the rail on a panel that no longer exists in this projection.
   useEffect(() => {
@@ -691,6 +697,13 @@ export const NetrunContent = ({
               !panel && <NoticeBox info>Нет данных: окно не привязано к терминалу или устройству.</NoticeBox>
             )}
             {data.notice && <NoticeBox info>{data.notice}</NoticeBox>}
+            {panel && (
+              <Box color="label" fontSize={11} px={1}>
+                Ядро: {core ? `${core.state} · целостность ${core.integrity}%` : 'нет данных'} ·
+                программ: {programs}
+                {panel.knowledge ? ` · хостов известно: ${panel.knowledge.known} из ${panel.knowledge.total}` : ''}
+              </Box>
+            )}
           </Stack.Item>
           <Stack.Item grow>
             <Section fill scrollable title={TABS.find(entry => entry.key === tab)?.label}>
@@ -702,6 +715,8 @@ export const NetrunContent = ({
                   layers={layers}
                   onLayers={onLayers}
                   onSelect={onSelect}
+                  camera={camera}
+                  onCamera={onCamera}
                 />
               )}
               {panel && tab === 'hosts' && (
@@ -786,6 +801,7 @@ export const NetrunWindow = ({ data, act }: { data: Data; act: Act }) => {
   // The camera and the layers belong to the window, not to one rendering of the map: switching tabs and
   // coming back must leave the picture the operator had (UI-002).
   const [layers, setLayers] = useState<MapLayers>(DEFAULT_LAYERS);
+  const [camera, setCamera] = useState<MapCamera>({ level: null, viewport: null });
   // The program draft belongs to the window too: a tab switch must not throw away what was typed.
   const [draft, setDraft] = useState(NETRUN_DEFAULT_SOURCE);
   return (
@@ -800,6 +816,8 @@ export const NetrunWindow = ({ data, act }: { data: Data; act: Act }) => {
       onLayers={setLayers}
       draft={draft}
       onDraft={setDraft}
+      camera={camera}
+      onCamera={setCamera}
     />
   );
 };

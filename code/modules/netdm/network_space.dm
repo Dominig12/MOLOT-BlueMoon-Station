@@ -56,6 +56,12 @@
 	/// The last answer about the presence.
 	var/list/presence
 	var/presence_poll_pending = FALSE
+	/// A shell entry is exclusive with NETRUN even while its Host answer is in flight.
+	var/shell_entry_pending = FALSE
+	/// Polls sent before an entry cannot authorize a second presence on arrival.
+	var/shell_presence_epoch = 0
+	var/shell_presence_stream
+	var/shell_presence_ready = FALSE
 	var/list/other_presences = list()
 	var/other_presences_at = 0
 	var/other_presences_stream
@@ -104,65 +110,91 @@
 	/// P13 network life: the last activity page and the entities standing on known nodes.
 	var/list/life = list("bots" = list(), "activity" = list(), "operators" = list())
 	/// P13: the newest intrusion event already turned into a physical effect, and the first-poll baseline.
-	var/last_intrusion_seq = 0
-	var/intrusion_baseline = FALSE
 	var/life_since = 0
 	var/life_pending = FALSE
 	/// The neuro-link's stored identity was sent once for this window.
 	var/persona_restored = FALSE
 	/// The last intruder named by the presence, so one warning is played per newcomer.
 	var/last_threat = ""
-	/// NETRUN mechanics shown in this window: the same client the PDA opens, bound to this terminal's device.
+	/// The operator's digital session, using the same physical endpoint as its terminal.
 	var/datum/netrun_client/netrun
 
-/**
- * The NETRUN client for this window, created once and bound to the device the terminal was opened from. A window
- * without a device — an entity role, or a terminal whose node is not published yet — still gets the client: the
- * map and the library work, and an action that needs an execution host answers with its own refusal.
- */
+/// Terminal and NETRUN share the workspace. Each uses its own authenticated command path.
+/datum/netdm_space/proc/workspace_access()
+	sync_shell_presence_stream()
+	var/mode = actor?.workspace_mode()
+	var/terminal_mode = mode == "terminal" && !immersed
+	var/has_presence = !!mode && !netrun?.blocks_shell_presence()
+	var/obj/item/implant/netdm_terminal/implant = actor?.neural_implant()
+	return list(
+		"mode" = immersed ? "immersed" : (mode || "terminal"),
+		"terminal" = terminal_mode,
+		"presence" = has_presence,
+		"netrun" = terminal_mode && !!actor?.netrun_terminal() && !shell_entry_pending && !has_shell_presence(),
+		"immerse" = terminal_mode && has_presence && !shell_entry_pending && netdm_immersion_enabled() && implant?.neural,
+		"surface" = !!immersed,
+		"leaveRole" = mode == "entity",
+	)
+
+/datum/netdm_space/proc/has_shell_presence()
+	return presence?["state"] in list("active", "moving", "suspended")
+
+/// A newly opened workspace can resume a shell presence that was kept on the Host.
+/datum/netdm_space/proc/shell_presence_known()
+	return shell_presence_ready && shell_presence_stream && shell_presence_stream == SSnetdm_observe?.bridge?.stream_id
+
+/// Old requests cannot block input or supply presence state after a new transport binds.
+/datum/netdm_space/proc/sync_shell_presence_stream()
+	var/stream = SSnetdm_observe?.bridge?.stream_id
+	if(shell_presence_stream == stream)
+		return stream
+	shell_presence_stream = stream
+	shell_presence_ready = FALSE
+	shell_presence_epoch++
+	shell_entry_pending = FALSE
+	if(presence_poll_pending)
+		presence_poll_pending = FALSE
+		pending = max(0, pending - 1)
+	if(presence)
+		presence = null
+		clear_chat()
+		clear_route_preview()
+	return stream
+
+/// Create the NETRUN controller once, even if the physical endpoint is still attaching.
 /datum/netdm_space/proc/netrun_for(mob/user)
 	if(!user)
 		return null
 	if(netrun)
 		return netrun
-	var/datum/netdm_space_actor/terminal/operator = actor
-	var/datum/netdm_terminal/opener = istype(operator) ? operator.terminal : null
-	if(!opener)
-		return null
-	var/atom/device = opener.device_ref?.resolve()
+	var/datum/netdm_terminal/opener = actor?.netrun_terminal()
+	var/atom/device = opener?.device_ref?.resolve()
 	var/datum/netdm_service_lane/lane = SSnetdm_observe?.services
-	var/datum/netrun_adapter/adapter = SSnetdm_observe?.netrun
-	if(!device || !lane || !adapter)
-		return null
-	var/datum/node = opener.node_ref?.resolve()
-	var/instance = adapter.instance_for_node(node)
-	if(!instance)
+	var/datum/node = opener?.node_ref?.resolve()
+	if(!device || !lane || !node || !SSnetdm_observe?.netrun)
 		return null
 	netrun = new /datum/netrun_client(user)
-	netrun.bind_device(lane, device, node, instance)
-	// Holding the console is the credential: the same rights the PDA path hands out (SEC-001, physical).
-	adapter.grant_operator(lane, netrun.principal, instance)
+	netrun.bind_device(lane, device, node, null, opener)
 	return netrun
 
-/// One NETRUN verb from the window, forwarded to the client that owns the panel. The window owns no state here.
 /datum/netdm_space/proc/netrun_act(verb, list/params)
-	if(!netrun)
-		return TRUE
+	if(!netrun || !actor?.can_submit() || !workspace_access()["netrun"])
+		return FALSE
+	if(verb != "refresh" && !shell_presence_known())
+		return FALSE
 	switch(verb)
+		if("scan")
+			return netrun.execute(list("action" = "net.scan"))
 		if("execute")
 			return netrun.execute(params)
-		if("life")
-			return netrun.life(params)
 		if("travel")
 			return netrun.travel(params)
-		if("agents")
-			return netrun.agents(params)
-		if("import")
-			return netrun.import_program(params)
+		if("preset")
+			return netrun.start_preset(params)
 		if("refresh")
 			netrun.next_poll = 0
 			return TRUE
-	return TRUE
+	return FALSE
 
 /datum/netdm_space/New(datum/source)
 	if(istype(source, /datum/netdm_terminal))
@@ -264,6 +296,9 @@
 /datum/netdm_space/proc/refresh()
 	deltimer(refresh_timer)
 	refresh_timer = addtimer(CALLBACK(src, PROC_REF(refresh)), NETDM_SPACE_REFRESH, TIMER_STOPPABLE)
+	var/stream = sync_shell_presence_stream()
+	if(netrun)
+		SStgui.update_uis(src)
 	if(length(other_presences) && !has_current_other_presences())
 		other_presences.Cut()
 		SStgui.update_uis(src)
@@ -278,7 +313,7 @@
 		return
 	if(send("knowledge", list("since" = revision), CALLBACK(src, PROC_REF(knowledge_answered))))
 		pending++
-	if(pending < NETDM_SPACE_PENDING && !presence_poll_pending && send("presence", list("others" = TRUE), CALLBACK(src, PROC_REF(presence_answered))))
+	if(pending < NETDM_SPACE_PENDING && !presence_poll_pending && !shell_entry_pending && send("presence", list("others" = TRUE), CALLBACK(src, PROC_REF(presence_answered), shell_presence_epoch, stream)))
 		presence_poll_pending = TRUE
 		pending++
 	poll_chat()
@@ -382,33 +417,6 @@
 	for(var/list/bot in bots)
 		life_nodes["[bot["node"]]"] = (life_nodes["[bot["node"]]"] || 0) + 1
 	SSnetdm_observe.netdm_life_nodes = life_nodes
-	// P13: the population leaves physical traces on the station: beeps near busy APCs, and an
-	// intruder trips the breaker of the APC it invaded (engineers restore it by hand).
-	for(var/list/bot in bots)
-		var/obj/machinery/power/apc/bot_apc = SSnetdm_observe.apc_by_node_id(bot["node"])
-		if(!bot_apc)
-			continue
-		SSnetdm_observe.netdm_ambient_ping(bot_apc)
-		// P13: the population works the grid: saboteurs trip the breaker, engineers restore it.
-		switch("[bot["goal"]]")
-			if("saboteur")
-				if(bot_apc.operating)
-					SSnetdm_observe.netdm_sabotage(bot_apc, bot["node"])
-			if("engineer")
-				if(!bot_apc.operating)
-					SSnetdm_observe.netdm_repair(bot_apc, bot["node"])
-	if(!intrusion_baseline)
-		intrusion_baseline = TRUE
-		for(var/list/event in activity)
-			last_intrusion_seq = max(last_intrusion_seq, event["seq"])
-	else
-		for(var/list/event in activity)
-			if(event["kind"] != "intrusion" || event["seq"] <= last_intrusion_seq)
-				continue
-			last_intrusion_seq = event["seq"]
-			var/obj/machinery/power/apc/hit = SSnetdm_observe.apc_by_node_id(event["node"])
-			if(hit)
-				SSnetdm_observe.netdm_sabotage(hit, event["node"])
 	// The dive hears the network: a newcomer on the operator's node is a sound and a warning, once.
 	var/current_threat = islist(presence) ? "[presence["threat"]]" : ""
 	if(immersed && current_threat != "" && current_threat != last_threat)
@@ -468,10 +476,15 @@
 	fields["stale"] = fresh != "fresh"
 	items[key] = fields
 
-/datum/netdm_space/proc/presence_answered(list/output)
+/datum/netdm_space/proc/presence_answered(epoch, stream, list/output)
+	if(stream != sync_shell_presence_stream())
+		return
 	pending = max(0, pending - 1)
 	presence_poll_pending = FALSE
-	if(islist(output) && output["status"] != "no_answer" && output["status"] != "refused")
+	if(epoch != shell_presence_epoch)
+		return
+	if(output?["status"] in list("none", "present", "ended"))
+		shell_presence_ready = TRUE
 		var/others = output["others"]
 		output -= "others"
 		set_presence(output)
@@ -672,7 +685,21 @@
 			note("Сканирование не удалось: [output?["status"] || "нет ответа"].")
 
 /datum/netdm_space/proc/enter()
-	return send("enter", list("note" = "window"), CALLBACK(src, PROC_REF(presence_changed), "Вход"))
+	var/stream = sync_shell_presence_stream()
+	if(shell_entry_pending || netrun?.blocks_shell_presence())
+		return FALSE
+	if(!send("enter", list("note" = "window"), CALLBACK(src, PROC_REF(shell_entry_answered), stream)))
+		return FALSE
+	shell_entry_pending = TRUE
+	shell_presence_epoch++
+	shell_presence_ready = FALSE
+	return TRUE
+
+/datum/netdm_space/proc/shell_entry_answered(stream, list/output)
+	if(stream != sync_shell_presence_stream())
+		return
+	shell_entry_pending = FALSE
+	presence_changed("Вход", output)
 
 /datum/netdm_space/proc/leave()
 	// Leaving the presence ends the dive at once: the operator's own command does not wait for a poll.
@@ -1220,9 +1247,11 @@
 	return service?["node"]
 
 /datum/netdm_space/ui_data(mob/user)
-	// NETRUN lives inside this window: the same client the PDA uses, so the mechanics have one implementation
-	// and one owner no matter which window the player opened (ARCH-001, §15.1).
-	var/datum/netrun_client/netrunner = netrun_for(user)
+	var/list/access = workspace_access()
+	var/datum/netrun_client/netrunner = access["netrun"] ? netrun_for(user) : null
+	var/list/netrun_data = netrunner?.ui_data(user)
+	if(netrun_data && !shell_presence_known())
+		netrun_data["ready"] = FALSE
 	var/list/levels = list()
 	for(var/key in items)
 		var/list/fields = items[key]
@@ -1255,9 +1284,9 @@
 	var/list/edges = list()
 	var/list/down = list()
 	var/list/services = list()
-	var/may_control_alarm = presence?["state"] == "active" && can_operate_alarm(user)
-	var/may_control_door = presence?["state"] == "active" && actor?.can_submit()
-	var/obj/machinery/computer/security/console = active_camera_console(user)
+	var/may_control_alarm = access["terminal"] && presence?["state"] == "active" && can_operate_alarm(user)
+	var/may_control_door = access["terminal"] && presence?["state"] == "active" && actor?.can_submit()
+	var/obj/machinery/computer/security/console = access["terminal"] ? active_camera_console(user) : null
 	for(var/key in items)
 		var/list/fields = items[key]
 		switch(fields["kind"])
@@ -1299,15 +1328,15 @@
 		// The UI can identify a visit across missed polls without receiving its write scope.
 		chat_data = list("node" = chat_node, "channel" = chat_channel, "visit" = chat_channel ? "channel" : md5(chat_scope), "received" = chat_received,
 			"messages" = chat_messages, "status" = chat_status)
-	return list("title" = actor?.title() || "нет связи", "entityRole" = !!actor?.is_entity_role(), "z" = z, "levels" = levels,
-		"terminal" = actor?.terminal_data(user),
+	return list("title" = actor?.title() || "нет связи", "access" = access, "entityRole" = !!actor?.is_entity_role(), "z" = z, "levels" = levels,
+		"terminal" = access["terminal"] ? actor?.terminal_data(user) : null,
 		"nodes" = nodes, "stale" = stale_nodes, "edges" = edges, "down" = down, "services" = services, "presence" = presence, "hostNode" = host,
 		"otherPresences" = occupants_on_level,
-		"immersed" = immersed, "immersionEnabled" = netdm_immersion_enabled() && !!actor?.neural_implant(), "immersionReason" = immersed_reason,
+		"immersionReason" = immersed_reason,
 		"immersedSeconds" = (immersed && immersed_at) ? round((world.time - immersed_at) / 10) : 0,
 		"life" = islist(presence) ? life : list(), "incidents" = islist(presence) ? (SSnetdm_observe?.netdm_incidents || list()) : list(), "hack" = list("status" = hack_status, "code" = hack_code, "target" = hack_target, "remaining" = max(0, (hack_expires - world.time) / (1 SECONDS)), "keys" = hack_keys, "masked" = hack_masked), "persona" = islist(presence) ? list("name" = presence["personaName"], "signature" = presence["personaSignature"], "status" = presence["personaStatus"], "role" = presence["personaRole"], "colour" = text2num("[presence["personaColour"]]")) : null,
 		"chat" = chat_data,
-		"netrun" = netrunner ? netrunner.ui_data(user) : null,
+		"netrun" = netrun_data,
 		"log" = log, "actionEntries" = action_entries, "revision" = revision, "alarmPending" = !!alarm_request, "alarmWatch" = watch_data,
 		"routePreview" = route_preview, "machineCommand" = command_data)
 
@@ -1315,7 +1344,8 @@
 	. = ..()
 	if(.)
 		return
-	// The NETRUN tab speaks for itself: its verbs are forwarded to the client and never reach the space layer.
+	if(!ui?.user || viewer_ref?.resolve() != ui.user || ui_status(ui.user, state) != UI_INTERACTIVE)
+		return FALSE
 	if(findtext(action, "netrun_") == 1)
 		. = netrun_act(copytext(action, 8), params)
 		SStgui.update_uis(src)
@@ -1364,6 +1394,23 @@
 	var/list/route = istext(action) ? actions[action] : null
 	if(!route)
 		return FALSE
+	var/list/access = workspace_access()
+	switch(action)
+		if("terminal", "device_action", "select_camera", "machine_alert")
+			if(!access["terminal"])
+				return FALSE
+		if("immerse")
+			if(!access["immerse"])
+				return FALSE
+		if("surface")
+			if(!access["surface"])
+				return FALSE
+		if("leave_role")
+			if(!access["leaveRole"])
+				return FALSE
+		else
+			if(action != "level" && !access["presence"])
+				return FALSE
 	var/handler = route[1]
 	if(length(route) == 1)
 		return call(src, handler)()

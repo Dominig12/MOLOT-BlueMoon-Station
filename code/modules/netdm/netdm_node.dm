@@ -28,7 +28,7 @@
 	src.radio_range = round(radio_range)
 
 /datum/component/netdm_node/RegisterWithParent()
-	RegisterSignal(parent, COMSIG_MOVABLE_MOVED, PROC_REF(on_moved))
+	RegisterSignal(parent, list(COMSIG_MOVABLE_MOVED, COMSIG_MOVABLE_ENTERED_NULLSPACE), PROC_REF(on_moved))
 	RegisterSignal(parent, COMSIG_OBJ_SETANCHORED, PROC_REF(on_anchored))
 	if(ismachinery(parent))
 		RegisterSignal(parent, COMSIG_MACHINERY_SET_MACHINE_STAT, PROC_REF(on_machine_stat))
@@ -42,7 +42,7 @@
 		SSnetdm_observe.services?.endpoint_for(src)
 
 /datum/component/netdm_node/UnregisterFromParent()
-	UnregisterSignal(parent, list(COMSIG_MOVABLE_MOVED, COMSIG_OBJ_SETANCHORED, COMSIG_MACHINERY_SET_MACHINE_STAT,
+	UnregisterSignal(parent, list(COMSIG_MOVABLE_MOVED, COMSIG_MOVABLE_ENTERED_NULLSPACE, COMSIG_OBJ_SETANCHORED, COMSIG_MACHINERY_SET_MACHINE_STAT,
 		COMSIG_MODULAR_COMPUTER_TURNED_ON, COMSIG_MODULAR_COMPUTER_SHUT_DOWN))
 	unwatch_containers()
 	SSnetdm_observe.remove_node(src)
@@ -54,21 +54,15 @@
 	var/atom/holder = position_anchor == body ? body.loc : position_anchor
 	while(istype(holder, /atom/movable) && length(containers) < 16)
 		LAZYADD(containers, holder)
-		RegisterSignal(holder, COMSIG_MOVABLE_MOVED, PROC_REF(on_container_moved))
+		RegisterSignal(holder, list(COMSIG_MOVABLE_MOVED, COMSIG_MOVABLE_ENTERED_NULLSPACE), PROC_REF(on_moved))
 		holder = holder.loc
 
 /datum/component/netdm_node/proc/unwatch_containers()
 	for(var/atom/movable/holder as anything in containers)
-		UnregisterSignal(holder, COMSIG_MOVABLE_MOVED)
+		UnregisterSignal(holder, list(COMSIG_MOVABLE_MOVED, COMSIG_MOVABLE_ENTERED_NULLSPACE))
 	containers = null
 
-/datum/component/netdm_node/proc/on_moved(atom/movable/source, atom/old_loc, dir, forced)
-	SIGNAL_HANDLER
-	unwatch_containers()
-	watch_containers()
-	SSnetdm_observe.node_changed(src)
-
-/datum/component/netdm_node/proc/on_container_moved(atom/movable/source, atom/old_loc, dir, forced)
+/datum/component/netdm_node/proc/on_moved()
 	SIGNAL_HANDLER
 	unwatch_containers()
 	watch_containers()

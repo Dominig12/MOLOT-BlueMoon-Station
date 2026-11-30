@@ -17,6 +17,7 @@ import {
   parseView,
   View,
   ViewNode,
+  Viewport,
 } from './model';
 import { createScene, NodeActivityCounts, NodePresenceCounts, SceneAgent, SceneCancelled, SceneFilters, SceneNetrunData, SceneOperator, SceneRoute, SceneSignal, TopologyScene } from './scene';
 
@@ -92,6 +93,9 @@ type CanvasProps = {
   deviceServices?: readonly DeviceService[];
   filters: SceneFilters;
   fitRequest: number;
+  /** UI-002: the camera saved by the owning window, restored when the map remounts. */
+  viewport?: Viewport | null;
+  onViewport?: (viewport: Viewport) => void;
   /** Camera-only navigation request; no network traffic or selection reset. */
   focusRequest?: number;
   focusTarget?: string | null;
@@ -125,11 +129,11 @@ const report = (started: number, nodes: number, result: { backend?: string; fail
 });
 
 const PLAYER_MAP_BACKGROUND = {
-  backgroundColor: '#0d1822',
+  backgroundColor: 'var(--netdm-map-background, #0d1822)',
   backgroundImage: [
-    'radial-gradient(ellipse at 48% 32%, rgba(56, 120, 150, .18), transparent 72%)',
-    'linear-gradient(rgba(136, 193, 220, .08) 1px, transparent 1px)',
-    'linear-gradient(90deg, rgba(136, 193, 220, .08) 1px, transparent 1px)',
+    'radial-gradient(ellipse at 48% 32%, var(--netdm-map-glow, rgba(56, 120, 150, .18)), transparent 72%)',
+    'linear-gradient(var(--netdm-map-grid, rgba(136, 193, 220, .08)) 1px, transparent 1px)',
+    'linear-gradient(90deg, var(--netdm-map-grid, rgba(136, 193, 220, .08)) 1px, transparent 1px)',
   ].join(', '),
   backgroundSize: '100% 100%, 28px 28px, 28px 28px',
 };
@@ -139,7 +143,7 @@ const PLAYER_MAP_BACKGROUND = {
  * the existing scene as updates; the renderer is never recreated by a data change.
  */
 export const TopologyCanvas = (props: CanvasProps) => {
-  const { onSelect, onFailure, onReport } = props;
+  const { onSelect, onFailure, onReport, onViewport } = props;
   const deviceKinds = useMemo(
     () => props.playerMap ? classifyDevices(props.view.nodes, props.deviceServices ?? []) : null,
     [props.playerMap, props.deviceServices, props.view.nodes],
@@ -148,9 +152,11 @@ export const TopologyCanvas = (props: CanvasProps) => {
   const scene = useRef<TopologyScene | null>(null);
   const latest = useRef(props);
   latest.current = props;
+  const savedViewport = useRef(props.viewport);
+  savedViewport.current = props.viewport;
   // The scene keeps these callbacks for its whole life; they always call the latest handlers.
-  const handlers = useRef({ onSelect, onFailure, onReport });
-  handlers.current = { onSelect, onFailure, onReport };
+  const handlers = useRef({ onSelect, onFailure, onReport, onViewport });
+  handlers.current = { onSelect, onFailure, onReport, onViewport };
   const drawn = useRef(false);
   const mounted = useRef(performance.now());
 
@@ -177,12 +183,14 @@ export const TopologyCanvas = (props: CanvasProps) => {
   useEffect(() => {
     let cancelled = false;
     const started = performance.now();
+    const { fitRequest, focusRequest } = latest.current;
     createScene(host.current!, {
       onSelect: id => handlers.current.onSelect(id),
       onFailure: reason => {
         handlers.current.onReport(report(started, latest.current.view.nodes.size, { failure: reason }));
         handlers.current.onFailure(reason);
       },
+      onViewport: viewport => handlers.current.onViewport?.(viewport),
     }, () => cancelled, latest.current.playerMap)
       .then(created => {
         if (cancelled) {
@@ -191,6 +199,10 @@ export const TopologyCanvas = (props: CanvasProps) => {
         }
         scene.current = created;
         const current = latest.current;
+        const viewport = current.fitRequest === fitRequest ? savedViewport.current : null;
+        if (viewport) {
+          created.setViewport(viewport, current.levelKey);
+        }
         created.setFilters(current.filters);
         if (current.playerMap) {
           created.setDeviceKinds(classifyDevices(current.view.nodes, current.deviceServices ?? []));
@@ -208,7 +220,7 @@ export const TopologyCanvas = (props: CanvasProps) => {
           created.setSignal(current.signal);
         }
         created.setNetrun?.(current.netrun ?? null);
-        if (current.focusRequest && current.focusTarget) {
+        if (current.focusRequest && current.focusTarget && (!viewport || current.focusRequest !== focusRequest)) {
           created.focusNode?.(current.focusTarget);
         }
       })
@@ -266,14 +278,22 @@ export const TopologyCanvas = (props: CanvasProps) => {
   useEffect(() => {
     scene.current?.setOperators(props.operators ?? null);
   }, [props.operators]);
+  // A saved camera must survive the remount that a tab switch causes: these requests are acted on
+  // only when they change, never on the mount that restores the viewport.
+  const lastFitRequest = useRef(props.fitRequest);
+  const lastFocusRequest = useRef(props.focusRequest);
   useEffect(() => {
-    if (props.fitRequest) {
+    if (props.fitRequest !== lastFitRequest.current) {
+      lastFitRequest.current = props.fitRequest;
       scene.current?.fit();
     }
   }, [props.fitRequest]);
   useEffect(() => {
-    if (props.focusRequest && props.focusTarget) {
-      scene.current?.focusNode?.(props.focusTarget);
+    if (props.focusRequest !== lastFocusRequest.current) {
+      lastFocusRequest.current = props.focusRequest;
+      if (props.focusRequest && props.focusTarget) {
+        scene.current?.focusNode?.(props.focusTarget);
+      }
     }
   }, [props.focusRequest]);
 

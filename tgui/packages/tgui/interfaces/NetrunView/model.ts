@@ -1,5 +1,8 @@
 import { BooleanLike } from 'common/react';
 
+import { parseView } from '../NetdmTopology/model';
+import type { SceneNetrunData, SceneNetrunPacket, SceneNetrunStep } from '../NetdmTopology/scene';
+
 /** What one observer may see of one digital host. Names arrive only once the identity is established. */
 /** One strain of the observer: a virus that spreads or ICE that defends, with what is left of it. */
 export type AgentView = {
@@ -43,9 +46,9 @@ export type PresenceView = {
 };
 
 export type HostView = {
-  host: number;
+  host: number | string;
   name: string;
-  node: number;
+  node: number | string;
   hostClass: string;
   level: string;
   confidence: number;
@@ -57,6 +60,7 @@ export type HostView = {
   identified: BooleanLike;
   /** The host's own alert level (§9.3). Absent in older projections, so it stays optional. */
   alert?: string;
+  services?: string[];
 };
 
 /** One declared action: cost, cooldown and documentation come from the same descriptor the server uses. */
@@ -123,8 +127,8 @@ export type VisualView = {
  * clock, so the animation follows the simulation and not the browser clock.
  */
 export type PacketView = {
-  from: number;
-  to: number;
+  from: string | number;
+  to: string | number;
   bytes: number;
   status: string;
   ageMs: number;
@@ -174,7 +178,7 @@ export type ProgramView = {
 };
 
 /** A node of the physical network the NETRUN overlay is drawn on: real world coordinates, real z-level. */
-export type NetworkNodeView = { id: number; x: number; y: number; z: number };
+export type NetworkNodeView = { id: string | number; x: number; y: number; z: number };
 
 /**
  * The physical map under NETRUN. It is the same netDM graph the network window draws, limited to the nodes
@@ -183,10 +187,17 @@ export type NetworkNodeView = { id: number; x: number; y: number; z: number };
 export type NetworkView = {
   levels: number[];
   nodes: NetworkNodeView[];
-  edges: [number, number][];
+  edges: { a: string | number; b: string | number }[];
 };
 
-import type { SceneNetrunData } from '../NetdmTopology/scene';
+export function networkViewForLevel(network: NetworkView | undefined, level: number) {
+  return parseView({
+    nodes: (network?.nodes ?? [])
+      .filter(node => Number(node.z) === level)
+      .map(node => [String(node.id), Number(node.x), Number(node.y), 0]),
+    edges: (network?.edges ?? []).map(edge => [String(edge.a), String(edge.b)]),
+  });
+}
 
 /**
  * The NETRUN data as the shared physical map needs it: every digital host on its own physical node, the
@@ -202,43 +213,35 @@ export function sceneNetrun(panel: Panel | null, selected: number | null): Scene
     .filter(host => Number(host.node) > 0)
     .map(host => {
       const node = String(host.node);
-      nodeOf.set(host.host, node);
+      const id = Number(host.host);
+      nodeOf.set(id, node);
       return {
-        host: host.host,
+        host: id,
         node,
         name: host.name,
         hostClass: host.hostClass,
         level: host.level,
         stale: !!host.stale,
         available: !!host.available,
-        alert: host.alert,
+        alert: host.alert?.toLowerCase(),
       };
     });
-  const presenceNode = panel.presence ? nodeOf.get(panel.presence.host) ?? null : null;
-  const moves = (panel.visuals ?? [])
-    .filter(visual => String(visual.state) === 'traveling')
-    .map(visual => {
-      const from = nodeOf.get(Number(visual.host));
-      const to = nodeOf.get(Number(visual.destination));
-      const span = Number(visual.arriveAt) - Number(visual.startedAt);
-      const progress = span > 0 ? Math.min(1, Math.max(0, (panel.now - Number(visual.startedAt)) / span)) : 1;
-      return from && to && from !== to ? { from, to, progress, own: !!visual.own } : null;
-    })
-    .filter(Boolean) as { from: string; to: string; progress: number; own: boolean }[];
-  const packets = (panel.packets ?? [])
-    .map(packet => {
-      const age = Number(packet.ageMs);
-      if (!Number.isFinite(age) || age < 0 || age > PACKET_ANIMATION_MS) {
-        return null;
-      }
-      return {
-        from: String(packet.from),
-        to: String(packet.to),
-        progress: age / PACKET_ANIMATION_MS,
-        failed: String(packet.status) !== 'delivered',
-      };
-    })
-    .filter(Boolean) as { from: string; to: string; progress: number; failed: boolean }[];
+  const presenceNode = panel.presence && panel.presence.state !== 'traveling'
+    ? nodeOf.get(Number(panel.presence.host)) ?? null : null;
+  const moves: SceneNetrunStep[] = [];
+  for (const visual of panel.visuals ?? []) {
+    if (visual.state !== 'traveling') continue;
+    const from = nodeOf.get(Number(visual.host));
+    const to = nodeOf.get(Number(visual.destination));
+    if (from && to && from !== to) moves.push({ from, to, own: !!visual.own });
+  }
+  const packets: SceneNetrunPacket[] = [];
+  for (const packet of panel.packets ?? []) {
+    const age = Number(packet.ageMs);
+    if (!Number.isFinite(age) || age < 0 || age >= PACKET_ANIMATION_MS) continue;
+    const failed = packet.status !== 'delivered';
+    packets.push({ node: String(failed ? packet.from : packet.to), remainingMs: PACKET_ANIMATION_MS - age, failed });
+  }
   return { hosts, selected, presenceNode, moves, packets };
 }
 
@@ -274,6 +277,11 @@ export type Panel = {
 };
 
 export type Data = { panel: Panel | null; error: string | null; notice: string | null };
+
+export type PlayerData = Data & {
+  entryHost?: number | string | null;
+  ready?: boolean | 0 | 1 | null;
+};
 
 export type TabKey = 'network' | 'traffic' | 'hosts' | 'programs' | 'life' | 'agents' | 'events';
 
@@ -364,7 +372,7 @@ export function layoutHosts(
   spacingY = 84,
   margin = 32,
 ): MapNode[] {
-  const ordered = [...hosts].sort((a, b) => a.host - b.host);
+  const ordered = [...hosts].sort((a, b) => Number(a.host) - Number(b.host));
   return ordered.map((host, index) => ({
     ...host,
     x: margin + (index % Math.max(1, columns)) * spacingX,
@@ -418,7 +426,7 @@ export function visibleHosts(hosts: HostView[], hideStale: boolean): HostView[] 
 
 /** Edges whose both ends are visible. A server never sends an edge to a host it did not reveal. */
 export function visibleLinks(links: LinkView[], visible: HostView[]): LinkView[] {
-  const shown = new Set(visible.map(host => host.host));
+  const shown = new Set(visible.map(host => Number(host.host)));
   return links.filter(link => shown.has(link.a) && shown.has(link.b));
 }
 
@@ -447,7 +455,7 @@ export function travelMarkers(
   if (!input?.visuals?.length) {
     return [];
   }
-  const shown = new Set(visibleHosts(input.hosts ?? [], layers.freshOnly).map(host => host.host));
+  const shown = new Set(visibleHosts(input.hosts ?? [], layers.freshOnly).map(host => Number(host.host)));
   const now = input.now ?? 0;
   const markers: TravelMarker[] = [];
   for (const visual of input.visuals) {
@@ -473,7 +481,7 @@ export function travelMarkers(
 }
 
 /** How long a real packet stays on the map, in game milliseconds. Short: a packet is an event, not a flow. */
-export const PACKET_ANIMATION_MS = 1200;
+export const PACKET_ANIMATION_MS = 3_000;
 
 /**
  * Markers for the packet layer: only real receipts whose both endpoints are hosts on the map. A node id is
@@ -494,7 +502,7 @@ export function packetMarkers(
   for (const host of visible) {
     const node = Number(host.node);
     if (node) {
-      byNode.set(node, host.host);
+      byNode.set(node, Number(host.host));
     }
   }
   const markers: PacketMarker[] = [];
@@ -598,7 +606,7 @@ export function findHost(panel: Panel | null, id: number | null): HostView | nul
   if (!panel || id === null) {
     return null;
   }
-  return panel.hosts.find(host => host.host === id) ?? null;
+  return panel.hosts.find(host => Number(host.host) === id) ?? null;
 }
 
 /**

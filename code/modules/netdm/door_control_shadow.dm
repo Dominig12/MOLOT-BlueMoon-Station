@@ -1,7 +1,7 @@
-/// Time a mirrored press waits for its doors before the comparison: attachment, the command's lifetime and its receipt.
-#define NETDM_DOORS_SETTLE (8 SECONDS)
-/// A press waits this long, in real time, for its button and doors to attach before its commands are lost.
-#define NETDM_DOORS_ATTACH (3 SECONDS)
+/// Real-time window for a press to attach its button and doors.
+#define NETDM_DOORS_ATTACH (5 SECONDS)
+/// Allow the attachment window, the command's lifetime and the return receipt before comparison.
+#define NETDM_DOORS_SETTLE (NETDM_DOORS_ATTACH + 5 SECONDS)
 /// Legacy doors finish moving within this time after a press; their state then is what the press left.
 #define NETDM_DOORS_MOTION (3 SECONDS)
 /// Mirrored presses kept at once; the oldest is compared early beyond this.
@@ -35,6 +35,8 @@
 	var/list/warming = list()
 	/// Operation ID -> list(press ID, door instance), for the receipts.
 	var/list/operations = list()
+	/// Presses and operation IDs belong to the service lane session that received them.
+	var/session_epoch = 0
 	var/serial = 0
 	var/list/counters = list("buttons" = 0, "presses" = 0, "mirrored" = 0, "commands" = 0, "compared" = 0, "reached" = 0,
 		"missed" = 0, "kept" = 0, "differs" = 0, "duplicates" = 0, "receipts" = 0, "lane_full" = 0, "exceptions" = 0, "cold" = 0)
@@ -52,11 +54,17 @@
 	lane.dispatcher.allow_result("set_state", new /datum/netdm_effect_handler/door_state, "machine.door")
 	lane.dispatcher.allow_command("machine.door", "control", new /datum/netdm_command_handler/airlock_panel)
 	lane.dispatcher.allow_result("control", new /datum/netdm_effect_handler/airlock_panel, "machine.door")
+	lane.dispatcher.allow_command("machine.door", "netrun_control", new /datum/netdm_command_handler/netrun_airlock)
+	lane.dispatcher.allow_result("netrun_control", new /datum/netdm_effect_handler/netrun_airlock_result, "machine.door")
 	// Machine control is always a network command, not a second legacy path.
 
-/// Switches who moves the doors. A command keeps the mode of the press that sent it.
 /datum/netdm_door_shadow/reset_session()
-	// Receipts of the old session never arrive; those presses are compared with what arrived so far.
+	session_epoch++
+	for(var/id in warming)
+		var/list/record = presses[id]
+		if(record)
+			finish_waiting(record, "session_reset")
+	warming.Cut()
 	operations.Cut()
 
 /// A button joins the network as a fixed node with an endpoint. Returns the node.
@@ -180,12 +188,12 @@
 	var/id = "d-[++serial]-[copytext(md5("[world.time][rand()]"), 1, 7)]"
 	var/list/record = list("id" = id, "created" = world.time, "created_us" = netdm_now_us(), "button" = WEAKREF(button),
 		"targets" = list(), "wanted" = list(), "arrived" = list(), "states" = list(), "ops" = list(),
-		"authoritative" = authoritative, "user" = usr ? WEAKREF(usr) : null)
+		"authoritative" = authoritative, "user" = usr ? WEAKREF(usr) : null,
+		"session_epoch" = session_epoch, "attach_deadline" = REALTIMEOFDAY + NETDM_DOORS_ATTACH)
 	presses[id] = record
 	if(length(presses) > NETDM_DOORS_PRESSES)
 		compare(presses[presses[1]])
 	counters["mirrored"]++
-	record["started_rt"] = REALTIMEOFDAY
 	record["queued"] = list()
 	record["cold"] = list()
 	var/list/doors = plan["doors"]
@@ -206,7 +214,10 @@
 	SSnetdm_observe.services.flush_invokes()
 
 /// Sends the commands of a press whose button and doors are attached. `cold`: they had to wait for that.
-/datum/netdm_door_shadow/proc/send_ready(list/record, cold)
+/datum/netdm_door_shadow/proc/send_ready(list/record, cold, now = REALTIMEOFDAY)
+	if(now >= record["attach_deadline"])
+		finish_waiting(record, "not_attached")
+		return
 	var/datum/weakref/button_ref = record["button"]
 	var/obj/machinery/button/button = button_ref.resolve()
 	var/datum/component/netdm_node/node = button?.GetComponent(/datum/component/netdm_node)
@@ -227,7 +238,7 @@
 		var/list/wanted = record["wanted"][instance]
 		var/list/arguments = wanted.Copy()
 		arguments["press"] = record["id"]
-		var/list/entry = SSnetdm_observe.services.invoke(node, instance, "set_state", "[record["id"]].[copytext(instance, 6)]", arguments,
+		var/list/entry = SSnetdm_observe.services.invoke_effect(node, instance, "set_state", "[record["id"]].[copytext(instance, 6)]", arguments,
 			CALLBACK(src, PROC_REF(accepted), record["id"], instance), NETDM_DOORS_TTL_TICKS)
 		if(!entry)
 			record["states"][instance] = "lane_full"
@@ -237,11 +248,17 @@
 		if(cold)
 			record["cold"][instance] = TRUE
 
+/datum/netdm_door_shadow/proc/finish_waiting(list/record, reason)
+	var/list/queued = record["queued"]
+	for(var/instance in queued)
+		record["states"][instance] = reason
+	queued.Cut()
+
 // ---- netDM side ------------------------------------------------------------------------------
 
 /datum/netdm_door_shadow/proc/accepted(id, instance, list/entry, list/reply)
 	var/list/record = presses[id]
-	if(!record)
+	if(!record || record["session_epoch"] != session_epoch)
 		return
 	var/list/result = reply["result"]
 	var/list/value = islist(result) ? result["value"] : null
@@ -259,6 +276,8 @@
 	if(!istext(press))
 		return "invalid_press"
 	var/list/record = presses[press]
+	if(record && record["session_epoch"] != session_epoch)
+		return "session_reset"
 	var/datum/weakref/button_ref = record?["button"]
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 	var/obj/machinery/button/button = button_ref?.resolve()
@@ -370,13 +389,9 @@
 		for(var/id in warming)
 			var/list/record = presses[id]
 			if(record)
-				send_ready(record, TRUE)
-				var/list/queued = record["queued"]
-				if(length(queued) && now < record["started_rt"] + NETDM_DOORS_ATTACH)
+				send_ready(record, TRUE, now)
+				if(length(record["queued"]))
 					continue
-				for(var/instance in queued)
-					record["states"][instance] = "not_attached"
-				queued.Cut()
 			warming -= id
 		SSnetdm_observe.services.flush_invokes()
 	for(var/id in presses)
@@ -418,8 +433,9 @@
 		record_end(record)
 	presses -= record["id"]
 	warming -= record["id"]
-	for(var/instance in record["ops"])
-		operations -= record["ops"][instance]
+	if(record["session_epoch"] == session_epoch)
+		for(var/instance in record["ops"])
+			operations -= record["ops"][instance]
 	for(var/instance in record["targets"])
 		counters["compared"]++
 		if(isnull(record["arrived"][instance]))
@@ -447,6 +463,9 @@
 /datum/netdm_door_shadow/proc/explain(list/record, instance)
 	var/state = record["states"][instance]
 	var/operation = record["ops"][instance]
+	if(record["session_epoch"] != session_epoch)
+		operation = null
+		state = state || "session_reset"
 	var/datum/weakref/button_ref = record["button"]
 	var/obj/machinery/button/button = button_ref.resolve()
 	var/datum/component/netdm_node/node = button?.GetComponent(/datum/component/netdm_node)
@@ -501,6 +520,52 @@
 	if(!SSnetdm_observe.doors)
 		return "no_doors"
 	return SSnetdm_observe.doors.receipt(target, item)
+
+/datum/netdm_command_handler/netrun_airlock
+	allows_yield = TRUE
+
+/obj/machinery/door/airlock/proc/netrun_can_operate(mob/living/operator)
+	if(QDELETED(src) || QDELETED(operator) || operator.stat || operator.incapacitated() || !(operator.mobility_flags & MOBILITY_UI))
+		return FALSE
+	if(QDELETED(wires) || (obj_flags & EMAGGED) || detonated || (machine_stat & (BROKEN|MAINT|EMPED)) || !hasPower() || !canAIControl(operator))
+		return FALSE
+	if(netdm_panel_allowed(operator))
+		return TRUE
+	if(!allowed(operator))
+		return FALSE
+	// The unrestricted exit side is a local interaction, not a remote access credential.
+	return emergency || !unrestricted_side(operator) || Adjacent(operator) || check_access(operator.get_idcard())
+
+/datum/netdm_command_handler/netrun_airlock/execute(datum/target, list/item)
+	var/obj/machinery/door/airlock/door = target
+	if(!istype(door))
+		return "unsupported_command"
+	var/mob/living/operator = SSnetdm_observe?.netrun?.operator_for(item["producer"], item["producerGeneration"], item["actor"], item["operatorSession"])
+	if(!operator)
+		return "access_denied"
+	var/state = item["payload"]?["state"]
+	if(state != "open" && state != "closed")
+		return "invalid_state"
+	if(!door.hasPower())
+		return "door_offline"
+	if(!door.netrun_can_operate(operator))
+		return "access_denied"
+	if(door.operating)
+		return "door_busy"
+	var/closed = state == "closed"
+	var/changed = door.density != closed
+	if(changed)
+		var/applied = closed ? door.close() : door.open()
+		if(QDELETED(door))
+			return "door_gone"
+		if(!applied || door.density != closed)
+			return "door_blocked"
+		door.log_remote_use(operator, closed ? "closed" : "opened", "NETRUN")
+	return list("result" = list("state" = state, "changed" = changed))
+
+/// The routed reply is consumed after the source endpoint has been resolved by the dispatcher.
+/datum/netdm_effect_handler/netrun_airlock_result/apply(datum/target, list/item)
+	return TRUE
 
 /// The receipt confirms queueing. Opening and closing can yield during the actual animation.
 /datum/netdm_command_handler/airlock_panel/execute(datum/target, list/item)

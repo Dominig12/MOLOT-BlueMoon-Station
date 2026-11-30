@@ -7,19 +7,21 @@ import { NetdmSpace } from './NetdmSpace';
 
 // Keep the real screen logic, but avoid constructing a GPU renderer in jsdom.
 jest.mock('./NetdmTopology', () => ({
-  TopologyCanvas: ({ onSelect, focusRequest, focusTarget, signal, filters, netrun }: {
+  TopologyCanvas: ({ onSelect, focusRequest, focusTarget, signal, filters, netrun, view }: {
     onSelect: (id: string) => void;
     focusRequest: number;
     focusTarget: string | null;
     signal?: { node: string; outcome: string };
     filters?: { radio: boolean; devices: boolean };
     netrun?: { hosts?: { host: number; name: string; hostClass: string }[] };
+    view: { nodes: Map<string, unknown> };
   }) => (
     <>
       <button type="button" onClick={() => onSelect('2')}>Выбрать удалённый узел</button>
       <span data-testid="camera-target">{focusRequest ? focusTarget : 'none'}</span>
       <span data-testid="delivery-signal">{signal ? `${signal.node}:${signal.outcome}` : 'none'}</span>
       <span data-testid="map-filters">{filters ? `${filters.radio}:${filters.devices}` : 'none'}</span>
+      <span data-testid="map-nodes">{[...view.nodes.keys()].join(',')}</span>
       {(netrun?.hosts ?? []).map(host => (
         <span key={host.host}>{host.name || host.hostClass}</span>
       ))}
@@ -27,8 +29,21 @@ jest.mock('./NetdmTopology', () => ({
   ),
 }));
 
+const terminalAccess = {
+  mode: 'terminal',
+  terminal: true,
+  presence: true,
+  netrun: false,
+  immerse: false,
+  surface: false,
+  leaveRole: false,
+} as const;
+
+const netrunAccess = { ...terminalAccess, netrun: true };
+
 const base = {
   title: 'Сетевое присутствие',
+  access: terminalAccess,
   z: 1,
   levels: [1],
   nodes: [['1', 10, 10, 16], ['2', 11, 10, 8]],
@@ -50,8 +65,6 @@ const base = {
   alarmWatch: null,
   machineCommand: null,
   routePreview: null,
-  immersed: false,
-  immersionEnabled: false,
   immersionReason: '',
   persona: null,
   life: { bots: [], activity: [], operators: [] },
@@ -286,29 +299,48 @@ test('panels the payload cannot use are hidden instead of showing empty sections
   expect(screen.queryByText(/Войдите в сеть, чтобы прокладывать маршруты/)).toBeNull();
 });
 
-test('NETRUN, chat and terminal panels appear only when the payload exposes them', () => {
-  const { push } = setup();
+test('an eligible terminal offers NETRUN alongside its console and preserves the draft', () => {
+  const { actions, push } = setup({ presence: null, terminal: deviceTerminal });
   expect(screen.queryByRole('tab', { name: 'NETRUN' })).toBeNull();
-  expect(screen.queryByRole('tab', { name: 'Чат' })).toBeNull();
+  openPanel('Терминал');
+  const consoleInput = screen.getByRole('textbox', { name: 'Командная строка' }) as HTMLInputElement;
+  fireEvent.change(consoleInput, { target: { value: 'services' } });
   push({
-    terminal: deviceTerminal,
-    netrun: {
-      panel: {
-        now: 1_000, ticks: 1, principal: 1, hosts: [], links: [], actions: [], operations: [], programs: [],
-        agents: [], backups: [], lives: [], presence: null, presences: [], presets: [],
-        knowledge: { known: 0, stale: 0, total: 0 },
-      },
-      error: null,
-      notice: null,
-    },
+    access: netrunAccess,
+    netrun: { panel: null, error: null, notice: null },
+  });
+  expect(screen.getByRole('tab', { name: 'Терминал' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('tab', { name: 'Карта' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Войти в NETRUN' })).toBeNull();
+  openPanel('NETRUN');
+  expect(screen.getByRole('tab', { name: 'NETRUN' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('button', { name: 'Войти в NETRUN' }).getAttribute('aria-disabled')).toBe('true');
+  openPanel('Терминал');
+  expect(screen.getByRole('textbox', { name: 'Командная строка' })).toBe(consoleInput);
+  expect(consoleInput.value).toBe('services');
+  expect(actions()).toEqual([]);
+});
+
+test('starting ordinary presence closes NETRUN and exposes chat without replacing the canvas', () => {
+  const { actions, push } = setup({
+    access: netrunAccess, presence: null, terminal: deviceTerminal,
+    netrun: { panel: null, error: null, notice: null },
+  });
+  const canvas = screen.getByTestId('camera-target');
+  openPanel('NETRUN');
+  push({
+    access: terminalAccess,
+    presence: base.presence,
     chat: {
       node: '1', visit: 'v1', received: 1,
       messages: [{ id: 'm1', text: 'Привет', sender: 'Оператор', own: 0 }],
     },
   });
-  expect(screen.getByRole('tab', { name: 'NETRUN' })).toBeTruthy();
+  expect(screen.queryByRole('tab', { name: 'NETRUN' })).toBeNull();
+  expect(screen.getByRole('tab', { name: 'Карта' }).getAttribute('aria-selected')).toBe('true');
   expect(screen.getByRole('tab', { name: /^Чат/ })).toBeTruthy();
-  expect(screen.getByRole('tab', { name: 'Терминал' })).toBeTruthy();
+  expect(screen.getByTestId('camera-target')).toBe(canvas);
+  expect(actions()).toEqual([]);
 });
 
 test('stale knowledge is labelled stale, not unpowered, and never offers a route', () => {
@@ -331,29 +363,106 @@ test('the radio switch reaches the existing map without restarting it', () => {
   expect(actions()).toEqual([]);
 });
 
-test('the NETRUN tab shows the Host map and its own rail without touching the space layer', () => {
-  const { actions } = setup({
-    netrun: {
-      panel: {
-        now: 1_000, ticks: 1, principal: 1,
-        hosts: [{ host: 7, name: 'svc.door', node: 1, hostClass: 'Terminal', level: 'observed', confidence: 80,
-          ageMs: 0, stale: false, available: true, bufferCu: 2, effects: 0, identified: true, alert: 'Normal' }],
-        links: [], actions: [], operations: [], programs: [], agents: [], backups: [], lives: [],
-        presence: null, presences: [], presets: [], knowledge: { known: 1, stale: 0, total: 1 },
+test('NETRUN enters and scans without a target, then acts on a host selected on the same map', () => {
+  const netrun = {
+    entryHost: '6',
+    ready: 1,
+    panel: {
+      now: '1000', ticks: '1', principal: '1',
+      network: {
+        levels: [1], nodes: [{ id: '1', x: 10, y: 10, z: 1 }, { id: '2', x: 11, y: 10, z: 1 }], edges: [{ a: '1', b: '2' }],
       },
-      error: null,
-      notice: null,
+      hosts: [
+        { host: '6', node: '1', name: 'Терминал входа', available: true, services: ['network.shell'] },
+        { host: '5', node: '2', name: 'Терминал сектора', available: true, services: ['network.shell'] },
+        { host: '7', node: '2', name: 'Шлюз сектора', available: true, services: ['machine.door'] },
+      ],
+      operations: [], presence: null,
     },
+    error: null,
+    notice: null,
+  };
+  const { actions, push } = setup({
+    access: netrunAccess, netrun, presence: null, nodes: [['3', 12, 10, 16]], terminal: deviceTerminal,
   });
-  fireEvent.click(screen.getByRole('tab', { name: 'NETRUN' }));
-  // The map of the digital world names the host the Host actually reported, and nothing else.
-  expect(screen.getByText('svc.door')).toBeTruthy();
-  // The tab is its own panel: the space layer's actions were not used to open it.
-  expect(actions()).toEqual([]);
+  const camera = screen.getByTestId('camera-target');
+  const mapNodes = () => screen.getByTestId('map-nodes').textContent?.split(',').sort();
+  expect(screen.getByRole('tab', { name: 'Карта' }).getAttribute('aria-selected')).toBe('true');
+  expect(mapNodes()).toEqual(['3']);
+  openPanel('NETRUN');
+  expect(mapNodes()).toEqual(['1', '2']);
+  expect(screen.getByTestId('camera-target')).toBe(camera);
+  push({ netrun: { ...netrun, ready: 0 } });
+  expect(screen.getByRole('button', { name: 'Войти в NETRUN' }).getAttribute('aria-disabled')).toBe('true');
+  push({ netrun });
+  fireEvent.click(screen.getByRole('button', { name: 'Войти в NETRUN' }));
+  expect(actions()).toEqual([{ type: 'act/netrun_travel', payload: { mode: 'enter' } }]);
+
+  const presence = { identity: '9', host: '6', state: 'idle', destination: '0', hops: 0 };
+  push({ netrun: { ...netrun, panel: { ...netrun.panel, presence } } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сканировать окрестность' }));
+  fireEvent.click(screen.getByText('Выбрать удалённый узел'));
+  expect(screen.queryByRole('button', { name: 'Открыть шлюз' })).toBeNull();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Хост на узле' }), { target: { value: '7' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Перейти к хосту' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Открыть шлюз' }));
+  fireEvent.click(screen.getByText('Пресеты', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Пресет «Закрыть шлюз»' }));
+  expect(actions().slice(1)).toEqual([
+    { type: 'act/netrun_scan', payload: {} },
+    { type: 'act/netrun_travel', payload: { mode: 'move', target: 7 } },
+    { type: 'act/netrun_execute', payload: { action: 'device.door.open', target: 7 } },
+    { type: 'act/netrun_preset', payload: { action: 'close', target: 7 } },
+  ]);
+
+  push({ netrun: { ...netrun, panel: { ...netrun.panel, presence } } });
+  expect(screen.getByTestId('camera-target')).toBe(camera);
+  expect((screen.getByRole('combobox', { name: 'Хост на узле' }) as HTMLSelectElement).value).toBe('7');
+  openPanel('Терминал');
+  expect(screen.getByTestId('camera-target')).toBe(camera);
+  openPanel('NETRUN');
+  expect((screen.getByRole('combobox', { name: 'Хост на узле' }) as HTMLSelectElement).value).toBe('7');
+
+  fireEvent.click(screen.getByLabelText('Настройки карты'));
+  fireEvent.click(screen.getByRole('button', { name: 'Я здесь' }));
+  expect(camera.textContent).toBe('1');
+  expect(mapNodes()).toEqual(['1', '2']);
+
+  push({ netrun: { ...netrun, panel: { ...netrun.panel, presence, operations: [{ status: 'accepted' }] } } });
+  expect(screen.getByText('Команда принята, ждём ответа устройства')).toBeTruthy();
+  expect(screen.queryByText('Действие подтверждено')).toBeNull();
+
+  push({ netrun: { ...netrun, panel: {
+    ...netrun.panel, presence: { ...presence, state: 'traveling' },
+    operations: [{ status: 'committed', result: '{"state":"closed","changed":true}' }],
+  } } });
+  expect(screen.getByText('Действие подтверждено')).toBeTruthy();
+  expect(screen.getByText('Шлюз закрыт')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Прервать переход' }));
+  expect(actions().at(-1)).toEqual({ type: 'act/netrun_travel', payload: { mode: 'abort' } });
 });
 
-test('a bodyless controller can explicitly leave the role', () => {
-  const { actions } = setup({ entityRole: true });
+test('a directly immersed operator can return to the body from the shared workspace', () => {
+  const { actions } = setup({
+    access: { ...terminalAccess, mode: 'immersed', terminal: false, surface: true },
+  });
+  expect(screen.getByRole('tab', { name: 'Карта' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Маршруты' })).toBeTruthy();
+  expect(screen.queryByRole('tab', { name: 'NETRUN' })).toBeNull();
+  expect(screen.queryByText('Покинуть роль')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Выйти из погружения' }));
+  expect(actions()).toEqual([{ type: 'act/surface', payload: {} }]);
+});
+
+test('a bodyless controller has a presence console and can explicitly leave the role', () => {
+  const { actions } = setup({
+    access: { ...terminalAccess, mode: 'entity', terminal: false, leaveRole: true },
+  });
+  expect(screen.queryByRole('tab', { name: 'NETRUN' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Выйти из погружения' })).toBeNull();
+  openPanel('Терминал');
+  expect(screen.getByRole('textbox', { name: 'Командная строка сети' })).toBeTruthy();
+  expect(screen.queryByLabelText('Откуда выполнять')).toBeNull();
   fireEvent.click(screen.getByText('Покинуть роль'));
   expect(actions()).toEqual([]);
   fireEvent.click(screen.getByText('Вернуться к призраку?'));

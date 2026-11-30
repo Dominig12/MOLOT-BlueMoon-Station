@@ -8,8 +8,11 @@ import {
   HostView,
   labelOf,
   layoutHosts,
+  networkViewForLevel,
+  PACKET_ANIMATION_MS,
   Panel,
   pointAlong,
+  sceneNetrun,
   shapeOf,
   summarise,
   TABS,
@@ -19,9 +22,9 @@ import {
   TrafficView,
   travelMarkers,
   travelProgress,
-  VisualView,
   visibleHosts,
   visibleLinks,
+  VisualView,
 } from './model';
 
 const host = (overrides: Partial<HostView> = {}): HostView => ({
@@ -38,6 +41,29 @@ const host = (overrides: Partial<HostView> = {}): HostView => ({
   effects: 0,
   identified: true,
   ...overrides,
+});
+
+test('uses Host wire ids and draws terminal packet receipts on their actual nodes', () => {
+  const panel = {
+    hosts: [host({ node: 5 }), host({ node: 6, host: 2 })],
+    network: {
+      levels: [1, 2],
+      nodes: [{ id: '5', x: 1, y: 2, z: 1 }, { id: '6', x: 2, y: 3, z: 1 }, { id: '7', x: 2, y: 3, z: 2 }],
+      edges: [{ a: '5', b: '6' }, { a: '5', b: '7' }],
+    },
+    packets: [
+      { from: '5', to: '6', bytes: 2, status: 'delivered', ageMs: 100 },
+      { from: '5', to: '6', bytes: 2, status: 'expired', ageMs: 200 },
+      { from: '6', to: '5', bytes: 2, status: 'delivered', ageMs: PACKET_ANIMATION_MS },
+    ],
+  } as Panel;
+  const view = networkViewForLevel(panel.network, 1);
+  expect([...view.nodes.keys()]).toEqual(['5', '6']);
+  expect([...view.links.keys()]).toEqual(['w:5:6']);
+  expect(sceneNetrun(panel, 2)?.packets).toEqual([
+    { node: '6', remainingMs: PACKET_ANIMATION_MS - 100, failed: false },
+    { node: '5', remainingMs: PACKET_ANIMATION_MS - 200, failed: true },
+  ]);
 });
 
 describe('карта и подписи', () => {

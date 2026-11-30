@@ -14,7 +14,6 @@ import {
   fitView,
   FLAG_DEVICE,
   FLAG_RADIO,
-  FLAG_RADIO_CAPABLE,
   hasRadio,
   isOffline,
   kindOf,
@@ -35,6 +34,8 @@ import { drawNodeBadge, NodeBadgeState } from './nodeBadge';
 export type SceneCallbacks = {
   onSelect: (id: string | null) => void;
   onFailure: (reason: string) => void;
+  /** UI-002: the camera after a pan, zoom or fit, so a remount can restore it. */
+  onViewport?: (viewport: Viewport) => void;
 };
 
 export type SceneFilters = {
@@ -85,10 +86,10 @@ export type SceneNetrunHost = {
 };
 
 /** One movement of a digital presence between two nodes the observer may see. */
-export type SceneNetrunStep = { from: string; to: string; progress: number; own: boolean };
+export type SceneNetrunStep = { from: string; to: string; own: boolean };
 
-/** One real transport packet between two visible nodes, aged 0..1 over its short animation window. */
-export type SceneNetrunPacket = { from: string; to: string; progress: number; failed: boolean };
+/** A receipt at the observed destination, or failure on the sending side. */
+export type SceneNetrunPacket = { node: string; remainingMs: number; failed: boolean };
 
 export type SceneNetrunData = {
   hosts: readonly SceneNetrunHost[];
@@ -119,6 +120,10 @@ export interface TopologyScene {
   setNetrun?(data: SceneNetrunData | null): void;
   setFilters(filters: SceneFilters): void;
   fit(): void;
+  /** Current camera (pan/zoom); a window keeps it across tab switches instead of losing the picture. */
+  viewport(): Viewport;
+  /** Restores a saved camera after a remount; the data update no longer refits over it. */
+  setViewport(viewport: Viewport, levelKey: string): void;
   /** Explicitly center a known node at the current zoom, without changing network knowledge. */
   focusNode?(id: string): void;
   destroy(): void;
@@ -195,6 +200,8 @@ class PixiTopologyScene implements TopologyScene {
   private readonly signalGraphic = new Graphics();
   private readonly netrunGraphic = new Graphics();
   private netrunData: SceneNetrunData | null = null;
+  private netrunReceivedAt = 0;
+  private netrunReceiptTimer = 0;
   private readonly agentGraphic = new Graphics();
   private readonly operatorGraphic = new Graphics();
   private readonly labelLayer = new Container();
@@ -474,8 +481,27 @@ class PixiTopologyScene implements TopologyScene {
    */
   setNetrun(data: SceneNetrunData | null) {
     this.netrunData = data;
+    this.netrunReceivedAt = performance.now();
+    window.clearTimeout(this.netrunReceiptTimer);
     this.drawNetrun();
+    this.expireNetrunReceipts();
     this.requestRender();
+  }
+
+  private expireNetrunReceipts() {
+    const elapsed = performance.now() - this.netrunReceivedAt;
+    let next = Infinity;
+    for (const packet of this.netrunData?.packets ?? []) {
+      const remaining = packet.remainingMs - elapsed;
+      if (remaining > 0) next = Math.min(next, remaining);
+    }
+    if (Number.isFinite(next)) {
+      this.netrunReceiptTimer = window.setTimeout(() => {
+        this.drawNetrun();
+        this.requestRender();
+        this.expireNetrunReceipts();
+      }, Math.ceil(next));
+    }
   }
 
   setFilters(filters: SceneFilters) {
@@ -514,6 +540,27 @@ class PixiTopologyScene implements TopologyScene {
     this.applyView();
     this.drawRoute();
     this.drawOtherPresences();
+    this.notifyViewport();
+  }
+
+  /** UI-002: one place that publishes the camera for a window that unmounts the map on a tab switch. */
+  private notifyViewport() {
+    this.callbacks.onViewport?.(this.viewport());
+  }
+
+  viewport(): Viewport {
+    return { ...this.view };
+  }
+
+  setViewport(viewport: Viewport, levelKey: string) {
+    this.levelKey = levelKey;
+    this.view = { ...viewport };
+    this.fitted = true;
+    this.autoFit = false;
+    this.syncSize();
+    this.applyView();
+    this.drawRoute();
+    this.drawOtherPresences();
   }
 
   fit() {
@@ -527,6 +574,7 @@ class PixiTopologyScene implements TopologyScene {
     this.applyView();
     this.drawRoute();
     this.drawOtherPresences();
+    this.notifyViewport();
   }
 
   destroy() {
@@ -563,6 +611,7 @@ class PixiTopologyScene implements TopologyScene {
     this.radioGraphic.destroy();
     cancelAnimationFrame(this.signalFrame);
     window.clearTimeout(this.signalTimeout);
+    window.clearTimeout(this.netrunReceiptTimer);
     this.signalGraphic.destroy();
     this.agentGraphic.destroy();
     this.operatorGraphic.destroy();
@@ -794,11 +843,35 @@ class PixiTopologyScene implements TopologyScene {
                 ? '#d7c45a'
                 : '#78d9ec';
       const selected = data.selected === host.host;
-      graphic.circle(at.x, at.y, (selected ? 22 : 18) * pixel).stroke({
+      const radius = (selected ? 22 : 18) * pixel;
+      const ringStroke = {
         width: (selected ? 3 : 1.5) * pixel,
         color: colour,
         alpha: selected ? 1 : 0.85,
-      });
+      };
+      // Encode freshness in the ring itself and availability or alert in a separate marker.
+      if (host.stale) {
+        for (let step = 0; step < 8; step++) {
+          const angle = step * Math.PI / 4;
+          graphic.moveTo(at.x + Math.cos(angle) * radius, at.y + Math.sin(angle) * radius)
+            .arc(at.x, at.y, radius, angle, angle + Math.PI / 8);
+        }
+        graphic.stroke(ringStroke);
+      } else {
+        graphic.circle(at.x, at.y, radius).stroke(ringStroke);
+      }
+      const markX = at.x + radius + 4 * pixel;
+      const markY = at.y - radius;
+      if (!host.available) {
+        const arm = 4 * pixel;
+        graphic.moveTo(markX - arm, markY - arm).lineTo(markX + arm, markY + arm)
+          .moveTo(markX + arm, markY - arm).lineTo(markX - arm, markY + arm)
+          .stroke({ width: 2 * pixel, color: '#8a8a8a' });
+      } else if (host.alert && host.alert !== 'normal') {
+        graphic.moveTo(markX, markY - 5 * pixel).lineTo(markX, markY + 1 * pixel)
+          .stroke({ width: 2 * pixel, color: colour });
+        graphic.circle(markX, markY + 4 * pixel, 1.4 * pixel).fill({ color: colour });
+      }
     }
     if (data.presenceNode) {
       const at = position(data.presenceNode);
@@ -812,25 +885,18 @@ class PixiTopologyScene implements TopologyScene {
       if (!from || !to) {
         continue;
       }
-      const step = Math.min(1, Math.max(0, move.progress));
       const colour = move.own ? '#7fd1ff' : '#f2b24c';
-      graphic.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({
-        width: 1 * pixel,
-        color: colour,
-        alpha: 0.5,
-      });
-      graphic.circle(from.x + (to.x - from.x) * step, from.y + (to.y - from.y) * step, 4 * pixel)
-        .fill({ color: colour, alpha: 0.9 });
+      graphic.circle(from.x, from.y, 4 * pixel).fill({ color: colour, alpha: 0.65 });
+      graphic.circle(to.x, to.y, 7 * pixel).stroke({ color: colour, width: 2 * pixel });
     }
+    const elapsed = performance.now() - this.netrunReceivedAt;
     for (const packet of data.packets ?? []) {
-      const from = position(packet.from);
-      const to = position(packet.to);
-      if (!from || !to) {
+      const at = position(packet.node);
+      if (!at || packet.remainingMs <= elapsed) {
         continue;
       }
-      const step = Math.min(1, Math.max(0, packet.progress));
-      graphic.circle(from.x + (to.x - from.x) * step, from.y + (to.y - from.y) * step, 3 * pixel)
-        .fill({ color: packet.failed ? '#e06c6c' : '#9be38f', alpha: Math.max(0.2, 1 - step) });
+      graphic.circle(at.x + 12 * pixel, at.y - 12 * pixel, 4 * pixel)
+        .fill({ color: packet.failed ? '#e06c6c' : '#9be38f' });
     }
   }
 
@@ -1093,6 +1159,7 @@ class PixiTopologyScene implements TopologyScene {
     this.applyView();
     this.drawRoute();
     this.drawOtherPresences();
+    this.notifyViewport();
   };
 
   private onPointerDown = (event: PointerEvent) => {
@@ -1117,7 +1184,11 @@ class PixiTopologyScene implements TopologyScene {
   private onPointerUp = (event: PointerEvent) => {
     const drag = this.drag;
     this.drag = null;
-    if (!drag || drag.travel > CLICK_TRAVEL) {
+    if (drag && drag.travel > CLICK_TRAVEL) {
+      this.notifyViewport(); // A finished pan: the window keeps this camera across tabs.
+      return;
+    }
+    if (!drag) {
       return;
     }
     const point = screenToWorld(this.view, event.offsetX, event.offsetY);

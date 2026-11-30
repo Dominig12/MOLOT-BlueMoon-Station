@@ -35,6 +35,8 @@
 	var/list/subscriptions = list()
 	/// Node wire ID the endpoint is attached to in this session.
 	var/attached_node
+	/// Monotonic intent shared by all producers on this endpoint generation and Host stream (D-035).
+	var/effect_serial = 0
 	var/list/registered = list()
 	var/list/subscribed = list()
 	/// Subscriptions explicitly confirmed by the shell (key -> TRUE).
@@ -43,7 +45,7 @@
 	/// Recent delivered events for this endpoint alone; never a station-wide feed.
 	var/list/event_journal = list()
 	var/list/terminal_listeners = list()
-	/// Refused for good in this session: instance or key -> Host reason.
+	/// Refused for this attachment: instance or key -> Host reason.
 	var/list/refused = list()
 	/// key -> world.time before which a refused-for-now subscription is not retried.
 	var/list/retry_at = list()
@@ -54,6 +56,18 @@
 	var/list/acknowledged_at = list()
 	/// Request in flight for this endpoint: one at a time keeps attach, register and subscribe in order.
 	var/busy
+
+/datum/netdm_service_endpoint/proc/clear_attachment()
+	attached_node = null
+	effect_serial = 0
+	registered.Cut()
+	subscribed.Cut()
+	event_journal.Cut()
+	refused.Cut()
+	retry_at.Cut()
+	retry_delay.Cut()
+	acknowledged_at.Cut()
+	busy = null
 
 
 /// Opt-in UI capture: a wire event has already reached this endpoint and passed Host authorization.
@@ -106,12 +120,13 @@
 		"subscribe" = PROC_REF(accept_subscription),
 		"publish" = PROC_REF(accept_submission),
 		"invoke" = PROC_REF(accept_submission),
+		"invoke_effect" = PROC_REF(accept_submission),
 		"status" = PROC_REF(accept_callback),
 		"control" = PROC_REF(accept_callback),
 		"poll" = PROC_REF(accept_poll),
 	)
 	var/datum/netdm_endpoint_registry/weak/registry = new
-	var/datum/netdm_effect_dispatcher/dispatcher = new
+	var/datum/netdm_effect_dispatcher/game/dispatcher = new
 	/// endpoint ID -> /datum/netdm_service_endpoint
 	var/list/endpoints = list()
 	/// local endpoint owner (node component, APC or APC operator) -> endpoint
@@ -136,6 +151,8 @@
 	/// Own command status queries waiting to be sent: list(endpoint, operation ID, callback).
 	var/list/command_queries = list()
 	var/list/pending_acks = list()
+	var/ack_failures = 0
+	var/ack_retry_at = 0
 	var/ack_inflight = FALSE
 	var/next_poll = 0
 	var/poll_inflight = FALSE
@@ -269,6 +286,7 @@
 		endpoint.attached_node = null
 	for(var/instance in endpoint.registered)
 		provider_changed(instance)
+	SSnetdm_observe?.netrun?.endpoint_retired(endpoint)
 	for(var/key in endpoint.subscriptions)
 		var/list/subscription = endpoint.subscriptions[key]
 		unindex_want(endpoint, key, subscription["instance"])
@@ -340,6 +358,17 @@
 	invokes += list(entry)
 	return entry
 
+/// Queues a D-035 effect call. The intent number is allocated once and survives every retry of the entry.
+/datum/netdm_service_lane/proc/invoke_effect(datum/node, instance, command, idempotency_key, list/arguments, datum/callback/on_accept, timeout_ticks = 50)
+	var/datum/netdm_service_endpoint/endpoint = by_node[node]
+	if(!endpoint?.attached_node || length(invokes) >= 64)
+		return null
+	var/list/entry = list("endpoint" = endpoint, "generation" = endpoint.generation, "instance" = instance, "command" = command,
+		"key" = idempotency_key, "arguments" = arguments, "callback" = on_accept, "timeout" = timeout_ticks,
+		"effect" = TRUE, "intent" = ++endpoint.effect_serial)
+	invokes += list(entry)
+	return entry
+
 /// Queues a research control request; the callback receives the Host reply. FALSE while the queue is full.
 /datum/netdm_service_lane/proc/control(op, list/payload, datum/callback/on_reply)
 	if(length(controls) >= 16)
@@ -376,22 +405,16 @@
 	command_queries.Cut()
 	pending_acks.Cut()
 	ack_inflight = FALSE
+	ack_failures = 0
+	ack_retry_at = 0
 	poll_inflight = FALSE
 	next_poll = 0
 	last_poll_us = 0
 	dispatcher.reset_cursor()
 	for(var/id in endpoints)
 		var/datum/netdm_service_endpoint/endpoint = endpoints[id]
-		endpoint.attached_node = null
-		endpoint.registered.Cut()
-		endpoint.subscribed.Cut()
 		// Desired shell watches survive the Host restart; their transport state does not.
-		endpoint.event_journal.Cut()
-		endpoint.refused.Cut()
-		endpoint.retry_at.Cut()
-		endpoint.retry_delay.Cut()
-		endpoint.acknowledged_at.Cut()
-		endpoint.busy = null
+		endpoint.clear_attachment()
 		unsettled[id] = TRUE
 
 /// Node wire ID acknowledged by the Host, or null while it is not in the network.
@@ -417,16 +440,16 @@
 		if(REALTIMEOFDAY >= op["deadline"])
 			SSnetdm_observe.resynchronize("service_ack_timeout in [op["op"]]")
 			return -1
-	if(length(pending_acks) && !ack_inflight && length(inflight) < NETDM_LANE_INFLIGHT)
+	if(length(pending_acks) && !ack_inflight && world.time >= ack_retry_at && length(inflight) < NETDM_LANE_INFLIGHT)
 		var/list/batch = pending_acks.Copy(1, min(length(pending_acks), NETDM_LANE_ACK_BATCH) + 1)
 		if(!send(bridge.delivery_ack(batch), list("op" = "ack", "acks" = batch)))
 			return
 		ack_inflight = TRUE
-		pending_acks.Cut(1, length(batch) + 1)
 		.++
 	// The inbox comes before new work: what waits there is already delivered, and only a poll hands it over.
 	// Status queries are diagnostics and never hold it back.
-	if(!poll_inflight && (world.time >= next_poll || world.time < hot_until) && length(inflight) < NETDM_LANE_INFLIGHT && receiving())
+	var/poll_due = world.time >= next_poll || world.time < hot_until
+	if(!poll_inflight && poll_due && length(pending_acks) < NETDM_LANE_ACK_BATCH && length(inflight) < NETDM_LANE_INFLIGHT && receiving())
 		var/now = netdm_now_us()
 		if(send(bridge.delivery_poll(dispatcher.cursor, 32), list("op" = "poll")))
 			poll_inflight = TRUE
@@ -522,11 +545,10 @@
 		// The node left the network or took a new wire ID; the Host removed the endpoint with it,
 		// and only a larger generation is accepted again.
 		SSnetdm_observe.log_issue("endpoint [endpoint.id] reattaches: node [endpoint.attached_node] -> [current || "none"]")
-		endpoint.attached_node = null
+		SSnetdm_observe?.netrun?.endpoint_retired(endpoint)
 		for(var/instance in endpoint.registered)
 			provider_changed(instance)
-		endpoint.registered.Cut()
-		endpoint.subscribed.Cut()
+		endpoint.clear_attachment()
 		endpoint.generation = registry.rebind(endpoint.id, owner_of(endpoint.node)) || endpoint.generation + 1
 	if(!current)
 		return NETDM_LANE_SETTLED
@@ -563,7 +585,7 @@
 	op["sent_us"] = netdm_now_us()
 	inflight[request_id] = op
 	var/datum/netdm_service_endpoint/endpoint = op["endpoint"]
-	if(endpoint && op["op"] != "publish" && op["op"] != "invoke")
+	if(endpoint && op["op"] != "publish" && op["op"] != "invoke" && op["op"] != "invoke_effect")
 		endpoint.busy = request_id
 	return TRUE
 
@@ -579,7 +601,14 @@
 			var/datum/callback/on_detached = entry["callback"]
 			on_detached?.Invoke(entry, list("ok" = FALSE, "error" = "detached"))
 			continue
-		if(!send(bridge.invoke(endpoint.id, endpoint.generation, entry["instance"], entry["command"], entry["key"], entry["arguments"], entry["timeout"]), list("op" = "invoke", "entry" = entry)))
+		var/request_id
+		if(entry["effect"])
+			request_id = bridge.invoke_effect(endpoint.id, endpoint.generation, entry["instance"], entry["command"],
+				entry["key"], entry["arguments"], entry["intent"], entry["timeout"])
+		else
+			request_id = bridge.invoke(endpoint.id, endpoint.generation, entry["instance"], entry["command"],
+				entry["key"], entry["arguments"], entry["timeout"])
+		if(!send(request_id, list("op" = entry["effect"] ? "invoke_effect" : "invoke", "entry" = entry)))
 			invokes.Insert(1, list(entry))
 			return -1
 		entry["sent_us"] = netdm_now_us()
@@ -620,6 +649,30 @@
 
 /datum/netdm_service_lane/proc/accept_ack(list/op, datum/netdm_service_endpoint/endpoint, list/reply)
 	ack_inflight = FALSE
+	var/list/batch = op["acks"]
+	if(confirmed_ack_batch(batch, reply))
+		pending_acks.Cut(1, length(batch) + 1)
+		ack_failures = 0
+		ack_retry_at = 0
+		return
+	if(++ack_failures >= 3)
+		SSnetdm_observe.resynchronize("service_ack_refused")
+		return
+	ack_retry_at = world.time + 1 SECONDS
+
+/datum/netdm_service_lane/proc/confirmed_ack_batch(list/batch, list/reply)
+	var/list/answers = reply?["result"]?["acks"]
+	if(!reply?["ok"] || !islist(answers) || length(answers) != length(batch))
+		return FALSE
+	for(var/i in 1 to length(batch))
+		var/list/sent = batch[i]
+		var/list/answer = answers[i]
+		if(!islist(answer) || "[answer["deliveryId"]]" != "[sent["deliveryId"]]")
+			return FALSE
+		// Unknown is terminal for this stream: the Host no longer has that delivery.
+		if(!(answer["status"] in list("ok", "duplicate", "unknown")))
+			return FALSE
+	return TRUE
 
 /datum/netdm_service_lane/proc/accept_detach(list/op, datum/netdm_service_endpoint/endpoint, list/reply)
 	var/error = reply["error"]

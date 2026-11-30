@@ -1,9 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
 import { Box, Button, Stack } from '../../components';
 import { TopologyCanvas } from '../NetdmTopology';
-import { parseView } from '../NetdmTopology/model';
-import { MapLayers, NetworkView, Panel, PACKET_ANIMATION_MS, sceneNetrun } from './model';
+import { Viewport } from '../NetdmTopology/model';
+import { MapLayers, NetworkView, networkViewForLevel, Panel, sceneNetrun } from './model';
+
+export type MapCamera = { level: number | null; viewport: Viewport | null };
+const MAP_FILTERS = { radio: true, devices: true };
 
 /**
  * The NETRUN map is the netDM map: the same physical graph, the same real world coordinates, the same
@@ -18,6 +21,8 @@ export const NetrunNetworkMap = ({
   layers,
   onLayers,
   onSelect,
+  camera,
+  onCamera,
 }: {
   panel: Panel | null;
   network?: NetworkView;
@@ -25,28 +30,17 @@ export const NetrunNetworkMap = ({
   layers: MapLayers;
   onLayers: (layers: MapLayers) => void;
   onSelect: (host: number) => void;
+  camera: MapCamera;
+  onCamera: (camera: MapCamera) => void;
 }) => {
   const levels = network?.levels?.length ? network.levels : [0];
-  const [picked, setPicked] = useState<number | null>(null);
-  const level = picked !== null && levels.includes(picked) ? picked : levels[0];
-  const view = useMemo(() => {
-    if (!network?.nodes?.length) {
-      return null;
-    }
-    const rows = network.nodes
-      .filter(node => Number(node.z) === level)
-      .map(node => [String(node.id), Number(node.x), Number(node.y), 0] as const);
-    const shown = new Set(rows.map(row => row[0]));
-    const edges = network.edges
-      .filter(([a, b]) => shown.has(String(a)) && shown.has(String(b)))
-      .map(([a, b]) => [String(a), String(b)] as const);
-    return parseView({ nodes: rows, edges });
-  }, [network, level]);
+  const level = camera.level !== null && levels.includes(camera.level) ? camera.level : levels[0];
+  const view = useMemo(() => networkViewForLevel(network, level), [network, level]);
   const hostByNode = useMemo(() => {
     const index = new Map<string, number>();
     for (const host of panel?.hosts ?? []) {
       if (Number(host.node) > 0) {
-        index.set(String(host.node), host.host);
+        index.set(String(host.node), Number(host.host));
       }
     }
     return index;
@@ -63,7 +57,7 @@ export const NetrunNetworkMap = ({
       hosts: layers.freshOnly ? data.hosts.filter(host => !host.stale) : data.hosts,
     };
   }, [panel, selected, layers]);
-  if (!view || view.nodes.size === 0) {
+  if (view.nodes.size === 0) {
     return (
       <Box color="label" p={2}>
         Физическая карта появится, когда сеть покажет известные узлы: NETRUN рисует свой слой поверх карты
@@ -90,7 +84,7 @@ export const NetrunNetworkMap = ({
             icon="envelope"
             content="Пакеты"
             selected={layers.packets}
-            tooltip={`Реальные квитанции транспорта за последние ${PACKET_ANIMATION_MS} мс`}
+            tooltip="Подтверждения доставки пакетов"
             onClick={() => onLayers({ ...layers, packets: !layers.packets })}
           />
         </Stack.Item>
@@ -111,7 +105,9 @@ export const NetrunNetworkMap = ({
                 compact
                 content={`Z${value}`}
                 selected={value === level}
-                onClick={() => setPicked(value)}
+                onClick={() => {
+                  if (value !== level) onCamera({ level: value, viewport: null });
+                }}
               />
             </Stack.Item>
           ))}
@@ -122,9 +118,11 @@ export const NetrunNetworkMap = ({
           levelKey={`netrun-${level}`}
           selected={null}
           netrun={netrun}
-          filters={{ radio: true, devices: true }}
-          fitRequest={level}
+          filters={MAP_FILTERS}
+          fitRequest={0}
           playerMap={false}
+          viewport={camera.level === level ? camera.viewport : null}
+          onViewport={viewport => onCamera({ level, viewport })}
           onSelect={id => {
             if (!id) {
               return;
@@ -139,8 +137,17 @@ export const NetrunNetworkMap = ({
         />
       </Box>
       <Box color="label" fontSize={11} mt={1}>
-        Карта — физическая сеть netDM в реальных координатах; кольца — цифровые хосты (цвет по тревоге),
-        зелёная/красная точка — реальный пакет, доставленный/не доставленный, точка на линии — присутствие.
+        Кольца отмечают цифровые хосты. Пунктирное кольцо — устаревшие данные, × — хост недоступен,
+        ! — тревога доступного хоста. Цвет отметки пакета показывает результат доставки.
+      </Box>
+      <Box color="label" fontSize={11} mt={0.5}>
+        Узлов в поле: {view.nodes.size}
+        {panel?.knowledge
+          ? ` · известно: ${panel.knowledge.known} из ${panel.knowledge.total}` +
+            ` · устарело: ${panel.knowledge.stale}` +
+            ` · недоступно: ${(panel.hosts ?? []).filter(host => !host.available).length}` +
+            ` · тревога: ${(panel.hosts ?? []).filter(host => host.available && host.alert && host.alert !== 'normal').length}`
+          : ''}
       </Box>
     </Box>
   );

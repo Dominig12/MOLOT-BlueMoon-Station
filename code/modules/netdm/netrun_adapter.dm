@@ -2,13 +2,13 @@
  * NETRUN device adapter.
  *
  * The world already knows which devices speak on the network: every service a device offers goes through
- * `netdm_service_lane.offer()`. This adapter turns each accepted service into a digital host of NETRUN, so a
- * door, a sensor, a research server or a terminal becomes something a runner can see, inspect and use.
+ * `netdm_service_lane.offer()`. Accepted services are published under their physical endpoint, which
+ * owns one digital host and one resource budget.
  *
  * Declarations are queued, not fired at registration time: a device registers its services while the world
  * is still being exported, and the control channel only exists once a session is published. One refused
  * request must never block the queue other features share, so a declaration is retried from `tick()` with a
- * bounded attempt count.
+ * bounded number of requests in flight.
  *
  * It is a translation layer and nothing else: it declares hosts, hands out the rights that come from owning
  * a device, and forwards an action. Every decision still happens in the Host, where the action pipeline
@@ -16,17 +16,16 @@
  */
 #define NETRUN_DECLARE_BATCH 8
 #define NETRUN_DECLARE_BACKOFF (2 SECONDS)
-#define NETRUN_DECLARE_ATTEMPTS 5
 /// A declaration whose answer never comes must not hold its slot forever: bind replies are lost with a
 /// session reset, and the in-flight budget would otherwise stay full for the rest of the round.
 #define NETRUN_DECLARE_TIMEOUT (20 SECONDS)
 
 /datum/netrun_adapter
-	/// "instance" -> host id declared for it in this round; 0 while a declaration is in flight.
+	/// Service instance to the host of its endpoint.
 	var/list/hosts = list()
 	/// "instance" -> TRUE when the declaration was acknowledged by the Host.
 	var/list/confirmed = list()
-	/// "instance" -> list("type" = service type, "tries" = attempts). Waiting to be declared.
+	/// Service instances waiting on Host acknowledgement.
 	var/list/wanted = list()
 	/// Declarations sent but not yet answered, bounded: a busy round must not queue forever.
 	var/pending = 0
@@ -41,6 +40,11 @@
 	var/max_hosts = 4096
 	/// netDM node datum -> first service instance it publishes. Lets a device find its own host.
 	var/list/devices = list()
+	/// Active bindings, indexed by trusted principal. A window cannot claim another actor or endpoint.
+	var/list/operators = list()
+	var/next_operator_session = 0
+	/// Reverse index for the DM access check before a NETRUN door action.
+	var/list/instances_by_host = list()
 	/// Rights handed to an operator on its own device; the rest is won or granted by the game. Holding the
 	/// device is the credential (SEC-001, physical): it lets the operator run programs here, look around and
 	/// command this host, which is what the §8.2 abilities on your own core need.
@@ -48,19 +52,33 @@
 
 /// A service became reachable on the network: it becomes a host of the digital world once a session exists.
 /datum/netrun_adapter/proc/service_registered(datum/netdm_service_lane/lane, datum/netdm_service_endpoint/endpoint, instance)
-	if(!istext(instance) || !length(instance))
+	if(!lane || !endpoint?.attached_node || !istext(instance) || !length(instance))
 		return
 	if(hosts[instance] || wanted[instance] || length(hosts) + length(wanted) >= max_hosts)
 		return
 	var/list/service = endpoint?.services[instance]
 	if(!islist(service) || !istext(service["type"]))
 		return
-	var/node = lane?.node_id(endpoint.node)
 	if(endpoint.node && !devices[endpoint.node])
 		devices[endpoint.node] = instance
 	// The network position travels with the declaration, so the Host can measure reach and plan travel.
-	wanted[instance] = list("type" = service["type"], "tries" = 0, "node" = node)
+	wanted[instance] = list("type" = service["type"], "endpoint" = endpoint)
 	declare()
+
+/// Withdraw the local aliases at the same edge that withdraws the endpoint. Host observes the
+/// transport's removal directly, so losing a DM control message cannot orphan the digital host.
+/datum/netrun_adapter/proc/endpoint_retired(datum/netdm_service_endpoint/endpoint)
+	for(var/instance in endpoint.services)
+		var/id = hosts[instance]
+		if(id && instances_by_host["[id]"] == instance)
+			instances_by_host -= "[id]"
+		hosts -= instance
+		confirmed -= instance
+		wanted -= instance
+		if(outstanding[instance])
+			outstanding -= instance
+			pending--
+	devices -= endpoint.node
 
 /**
  * Sends pending declarations. Does nothing before the world is published, which is the whole reason the
@@ -83,20 +101,27 @@
 		if(hosts[instance])
 			wanted -= instance
 			continue
+		if(outstanding[instance])
+			continue
 		var/list/entry = wanted[instance]
 		if(!islist(entry))
 			wanted -= instance
 			continue
-		entry["tries"]++
+		var/datum/netdm_service_endpoint/endpoint = entry["endpoint"]
+		if(!endpoint?.attached_node || lane.endpoints[endpoint.id] != endpoint)
+			wanted -= instance
+			continue
 		pending++
-		hosts[instance] = 0
 		declare_serial++
 		outstanding[instance] = list("deadline" = REALTIMEOFDAY + NETRUN_DECLARE_TIMEOUT, "epoch" = declare_serial)
 		var/list/payload = list(
 			"name" = netrun_host_name(instance),
 			"class" = netrun_host_class(entry["type"]),
-			"capacityCu" = 2,
-			"rateCu" = 1,
+			"provider" = endpoint.id,
+			"providerGeneration" = endpoint.generation,
+			"node" = endpoint.attached_node,
+			"capacityCu" = 4,
+			"rateCu" = 2,
 			"memorySlots" = 1,
 			"services" = list(entry["type"] = instance),
 		)
@@ -106,15 +131,12 @@
 		payload["security"] = posture["profile"]
 		payload["ids"] = posture["ids"]
 		payload["maxPresences"] = posture["maxPresences"]
-		if(!isnull(entry["node"]))
-			payload["node"] = entry["node"]
 		var/accepted = lane.control("netrun_host", payload, CALLBACK(src, PROC_REF(on_host_declared), instance, declare_serial))
 		if(!accepted)
 			// The channel did not take it at all: keep the queue moving and try again later.
 			pending--
 			hosts -= instance
 			outstanding -= instance
-			entry["tries"]--
 			break
 		sent++
 	if(!sent)
@@ -137,12 +159,7 @@
 			continue
 		outstanding -= instance
 		pending = max(0, pending - 1)
-		hosts -= instance
-		var/list/queued = wanted[instance]
-		if(islist(queued) && queued["tries"] >= NETRUN_DECLARE_ATTEMPTS)
-			wanted -= instance
-		else
-			next_try = 0
+		next_try = 0
 
 /**
  * A new Host session invalidates every id and every answer in flight: the hosts and devices this world
@@ -154,6 +171,8 @@
 	confirmed.Cut()
 	wanted.Cut()
 	devices.Cut()
+	operators.Cut()
+	instances_by_host.Cut()
 	outstanding.Cut()
 	pending = 0
 	next_try = 0
@@ -165,12 +184,7 @@
 	outstanding -= instance
 	pending = max(0, pending - 1)
 	if(!islist(reply) || !reply["ok"])
-		hosts -= instance
-		var/list/entry = wanted[instance]
-		if(!islist(entry) || entry["tries"] >= NETRUN_DECLARE_ATTEMPTS)
-			wanted -= instance
-		else
-			next_try = world.time + NETRUN_DECLARE_BACKOFF
+		next_try = world.time + NETRUN_DECLARE_BACKOFF
 		return
 	var/list/result = reply["result"]
 	if(!islist(result))
@@ -182,18 +196,14 @@
 		hosts -= instance
 		return
 	hosts[instance] = id
+	var/list/entry = wanted[instance]
+	var/datum/netdm_service_endpoint/endpoint = entry?["endpoint"]
+	if(endpoint && !hosts[devices[endpoint.node]])
+		devices[endpoint.node] = instance
+	if(entry?["type"] == "machine.door")
+		instances_by_host["[id]"] = instance
 	confirmed[instance] = generation
 	wanted -= instance
-
-/// The netDM node a device is on, if this adapter has seen it publish a service.
-/datum/netrun_adapter/proc/node_for_device(atom/thing)
-	for(var/datum/node as anything in devices)
-		if(!istype(node, /datum/component))
-			continue
-		var/datum/component/component = node
-		if(component.parent == thing)
-			return node
-	return null
 
 /// The service instance a node publishes first, used as the device identity of the window.
 /datum/netrun_adapter/proc/instance_for_node(datum/node)
@@ -203,6 +213,47 @@
 /datum/netrun_adapter/proc/host_of(instance)
 	var/id = hosts[instance]
 	return id ? list("id" = id, "generation" = confirmed[instance]) : null
+
+/datum/netrun_adapter/proc/bind_operator(datum/netrun_client/operator)
+	if(!operator.operator_user() || !operator.operator_stream || !operator.endpoint_id || !operator.endpoint_generation)
+		return FALSE
+	var/datum/weakref/binding = operators[operator.principal]
+	var/datum/netrun_client/current = binding?.resolve()
+	if(current && current != operator && current.operator_user())
+		return FALSE
+	operators[operator.principal] = WEAKREF(operator)
+	if(!operator.operator_session)
+		operator.operator_session = ++next_operator_session
+	return TRUE
+
+/datum/netrun_adapter/proc/unbind_operator(datum/netrun_client/operator)
+	var/datum/weakref/binding = operators[operator.principal]
+	if(binding != operator.weak_reference)
+		return FALSE
+	operators -= operator.principal
+	return TRUE
+
+/datum/netrun_adapter/proc/operator_for(endpoint, generation, actor, session)
+	if(!istext(actor))
+		return null
+	var/datum/weakref/binding = operators[actor]
+	var/datum/netrun_client/operator = binding?.resolve()
+	if(!operator || !operator.operator_session || "[operator.operator_session]" != "[session]")
+		return null
+	if(operator.operator_stream != SSnetdm_observe?.bridge?.stream_id)
+		return null
+	var/datum/netdm_service_endpoint/current = operator.operator_endpoint()
+	if(!current || current.id != endpoint || "[current.generation]" != "[generation]")
+		return null
+	return operator.operator_user()
+
+/datum/netrun_adapter/proc/can_control_door(host, mob/living/operator)
+	var/instance = instances_by_host["[host]"]
+	if(!instance)
+		return FALSE
+	var/datum/weakref/door_ref = SSnetdm_observe?.doors?.by_instance[instance]
+	var/obj/machinery/door/airlock/door = door_ref?.resolve()
+	return istype(door) && door.netrun_can_operate(operator)
 
 /**
  * Hands an operator the rights that come from the device in its hands: use it, find what is around it and
@@ -248,5 +299,4 @@
 
 #undef NETRUN_DECLARE_BATCH
 #undef NETRUN_DECLARE_BACKOFF
-#undef NETRUN_DECLARE_ATTEMPTS
 #undef NETRUN_DECLARE_TIMEOUT
