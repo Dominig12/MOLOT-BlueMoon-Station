@@ -1,3 +1,5 @@
+#define BOT_SUMMON_PATH_SEARCH_TIMEOUT (30 SECONDS)
+
 // AI (i.e. game AI, not the AI player) controlled bots
 /mob/living/simple_animal/bot
 	icon = 'icons/mob/aibots.dmi'
@@ -71,6 +73,8 @@
 	var/auto_patrol = 0// set to make bot automatically patrol
 	var/turf/patrol_target	// this is turf to navigate to (location of beacon)
 	var/turf/summon_target	// The turf of a user summoning a bot.
+	/// Пока не наступило, поиск пути к призыву ещё идёт и второй не запускается.
+	var/summon_path_search_until = 0
 	var/new_destination		// pending new destination (waiting for beacon response)
 	var/destination			// destination description tag
 	var/next_destination	// the next destination in the patrol route
@@ -87,11 +91,13 @@
 	var/bot_type = 0 //The type of bot it is, for radio control.
 	var/data_hud_type = DATA_HUD_DIAGNOSTIC_BASIC //The type of data HUD the bot uses. Diagnostic by default.
 	//This holds text for what the bot is mode doing, reported on the remote bot control interface.
-	var/list/mode_name = list("In Pursuit","Preparing to Arrest", "Arresting", \
-	"Beginning Patrol", "Patrolling", "Summoned by PDA", \
-	"Cleaning", "Repairing", "Proceeding to work site", "Healing", \
-	"Proceeding to AI waypoint", "Navigating to Delivery Location", "Navigating to Home", \
-	"Waiting for clear path", "Calculating navigation path", "Pinging beacon network", "Unable to reach destination")
+	var/list/mode_name = list(
+		"Преследует цель", "Готовится к аресту", "Арестовывает",
+		"Начинает патруль", "Патрулирует", "Вызван с КПК",
+		"Убирает", "Ремонтирует", "Направляется к месту работы", "Лечит",
+		"Следует к точке, указанной ИИ", "Везёт груз", "Возвращается на базу",
+		"Ждёт освобождения пути", "Прокладывает маршрут", "Ищет маяки", "Маршрут недоступен",
+	)
 	var/datum/atom_hud/data/bot_path/path_hud = new /datum/atom_hud/data/bot_path()
 	var/path_image_icon = 'icons/mob/aibots.dmi'
 	var/path_image_icon_state = "path_indicator"
@@ -331,8 +337,39 @@
 /mob/living/simple_animal/bot/ui_interact(mob/user, datum/tgui/ui)
 	ui = SStgui.try_update_ui(user, src, ui)
 	if(!ui)
-		ui = new(user, src, "SimpleBot", name)
+		ui = new(user, src, "SimpleBot", get_control_panel_title())
 		ui.open()
+
+/mob/living/simple_animal/bot/proc/get_control_panel_title()
+	var/standard_name = lowertext(format_text(initial(name)))
+	if(lowertext(format_text(name)) != standard_name)
+		return name
+	switch(standard_name)
+		if("cleanbot")
+			return "Клинбот"
+		if("medibot")
+			return "Медбот"
+		if("mysterious medibot")
+			return "Загадочный медбот"
+		if("old medibot")
+			return "Старый медбот"
+		if("floorbot")
+			return "Флурбот"
+		if("firebot")
+			return "Пожарный бот"
+		if("securitron")
+			return "Секьюритрон"
+		if("ed-209 security robot")
+			return "Охранный робот ED-209"
+		if("ed-209 enforcer")
+			return "Штурмовой робот ED-209"
+		if("honkbot")
+			return "Хонкбот"
+		if("hugbot")
+			return "Хагбот"
+		if("servoskull")
+			return "Сервочереп"
+	return name
 
 /mob/living/simple_animal/bot/attackby(obj/item/W, mob/user, params)
 	if(W.tool_behaviour == TOOL_SCREWDRIVER)
@@ -831,9 +868,18 @@ Pass a positive integer as an argument to override a bot's default speed.
 	INVOKE_ASYNC(src, PROC_REF(async_calc_summon_path), avoid)
 
 /mob/living/simple_animal/bot/proc/async_calc_summon_path(turf/avoid)
-	if(QDELETED(src))
+	if(QDELETED(src) || world.time < summon_path_search_until)
 		return
-	set_path(get_path_to(src, summon_target, 150, id=access_card, exclude=avoid))
+	var/deadline = world.time + BOT_SUMMON_PATH_SEARCH_TIMEOUT
+	summon_path_search_until = deadline
+	var/turf/searched_target = summon_target
+	var/list/new_path = get_path_to(src, searched_target, 150, id=access_card, exclude=avoid, cancel_source = src)
+	if(summon_path_search_until == deadline)
+		summon_path_search_until = 0
+	// Пока шёл поиск, бота могли сбросить или призвать в другое место.
+	if(QDELETED(src) || summon_target != searched_target)
+		return
+	set_path(new_path)
 	if(!path.len) //Cannot reach target. Give up and announce the issue.
 		speak("Summon command failed, destination unreachable.",radio_channel)
 		bot_reset()
@@ -883,7 +929,7 @@ Pass a positive integer as an argument to override a bot's default speed.
 	if(.)
 		return
 	if(!hasSiliconAccessInArea(usr) && !IsAdminGhost(usr) && !(bot_core.allowed(usr) || !locked))
-		to_chat(usr, span_warning("Access denied."))
+		to_chat(usr, span_warning("Доступ запрещён."))
 		return
 	if(action == "lock")
 		locked = !locked
@@ -925,7 +971,7 @@ Pass a positive integer as an argument to override a bot's default speed.
 				bot_reset()
 		if("eject_pai")
 			if(paicard && (!locked || hasSiliconAccessInArea(usr) || IsAdminGhost(usr)))
-				to_chat(usr, "<span class='notice'>You eject [paicard] from [bot_name]</span>")
+				to_chat(usr, "<span class='notice'>Вы извлекаете карту ПИИ из бота [bot_name].</span>")
 				ejectpai(usr)
 	return
 
@@ -1116,3 +1162,5 @@ Pass a positive integer as an argument to override a bot's default speed.
 
 /mob/living/simple_animal/bot/rust_heretic_act()
 	adjustBruteLoss(500)
+
+#undef BOT_SUMMON_PATH_SEARCH_TIMEOUT

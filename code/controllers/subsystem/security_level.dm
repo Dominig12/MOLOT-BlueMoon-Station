@@ -28,7 +28,7 @@ SUBSYSTEM_DEF(security_level)
 		return null
 	return emergency_shuttle
 
-/datum/controller/subsystem/security_level/proc/set_level(new_level, secret_variant_override, bypass_keycard_lock = FALSE)
+/datum/controller/subsystem/security_level/proc/set_level(new_level, secret_variant_override, bypass_keycard_lock = FALSE, silent_delta = FALSE) // Bluemoon EDIT
 	if(!isnum(new_level))
 		new_level = SECLEVEL2NUM(new_level)
 
@@ -46,6 +46,9 @@ SUBSYSTEM_DEF(security_level)
 
 	//Will not be announced if you try to set to the same level as it already is
 	if(new_level >= SEC_LEVEL_GREEN && new_level <= SEC_LEVEL_DELTA && new_level != GLOB.security_level)
+		var/market_key = market_alert_key(current_level, new_level)
+		if(market_key)
+			SSmarket?.station_event(market_key)
 		var/obj/docking_port/mobile/emergency/emergency_shuttle = get_called_emergency_shuttle()
 		switch(new_level)
 			if(SEC_LEVEL_GREEN)
@@ -209,7 +212,7 @@ SUBSYSTEM_DEF(security_level)
 
 			if(SEC_LEVEL_DELTA)
 				set_stationwide_emergency_lighting()
-				addtimer(CALLBACK(src, PROC_REF(delta_process), secret_variant_override), 10 SECONDS)
+				addtimer(CALLBACK(src, PROC_REF(delta_process), secret_variant_override, silent_delta), 10 SECONDS) // Bluemoon EDIT
 				SSblackbox.record_feedback("tally", "security_level_changes", 1, NUM2SECLEVEL(GLOB.security_level))
 
 		SEND_SIGNAL(src, COMSIG_SECURITY_LEVEL_CHANGED, new_level)
@@ -217,6 +220,12 @@ SUBSYSTEM_DEF(security_level)
 		SSnightshift.check_nightshift()
 	else
 		return
+
+/// Событие биржи при подъёме кода: красный и тяжелее из-под красного - "red_alert", у дельты своё событие в delta_process().
+/datum/controller/subsystem/security_level/proc/market_alert_key(old_level, new_level)
+	if(old_level < SEC_LEVEL_RED && new_level >= SEC_LEVEL_RED && new_level != SEC_LEVEL_DELTA)
+		return "red_alert"
+	return null
 
 /datum/controller/subsystem/security_level/proc/move_shuttle()
 	if(!SSshuttle.toggleShuttle("lambda","lambda_away","lambda_station"))
@@ -236,6 +245,11 @@ SUBSYSTEM_DEF(security_level)
 
 	if(maint_access)
 		make_maint_all_access()
+
+/// Returns TRUE if the current station security level is at least min_level.
+/datum/controller/subsystem/security_level/proc/security_level_is_at_least(min_level)
+	var/current_level = isnum(GLOB.security_level) ? GLOB.security_level : SECLEVEL2NUM(GLOB.security_level)
+	return current_level >= min_level
 
 /proc/set_stationwide_emergency_lighting()
 	for(var/mob/M in GLOB.player_list)
@@ -348,18 +362,19 @@ SUBSYSTEM_DEF(security_level)
 	if(C)
 		C.post_status("alert", "epsilonalert")
 
-/datum/controller/subsystem/security_level/proc/delta_process(secret_variant_override)
+/datum/controller/subsystem/security_level/proc/delta_process(secret_variant_override, silent = FALSE) // Bluemoon EDIT
 	GLOB.security_level = SEC_LEVEL_DELTA
+	SSmarket?.station_event("delta_alert")
 	SEND_SIGNAL(SSsecurity_level, COMSIG_SECURITY_LEVEL_CHANGED)
-	announce_security_level_change(SEC_LEVEL_DELTA, CONFIG_GET(string/alert_delta), TRUE)
+	// Bluemoon EDIT START
+	if(!silent)
+		announce_security_level_change(SEC_LEVEL_DELTA, CONFIG_GET(string/alert_delta), TRUE)
 	var/obj/machinery/computer/communications/C = locate() in GLOB.machines
 	var/use_secret = pick_secret_alert_variant(secret_variant_override)
-	if(use_secret)
-		C?.post_status("alert", "deltaalert_secret")
-		sound_to_playing_players('sound/misc/alerts/delta_secret.ogg', sound_id = "announcements")
-	else
-		C?.post_status("alert", "deltaalert")
-		sound_to_playing_players('sound/misc/alerts/delta.ogg', sound_id = "announcements")
+	C?.post_status("alert", use_secret ? "deltaalert_secret" : "deltaalert")
+	if(!silent)
+		sound_to_playing_players(use_secret ? 'sound/misc/alerts/delta_secret.ogg' : 'sound/misc/alerts/delta.ogg', sound_id = "announcements")
+	// Bluemoon EDIT END
 
 	SSnightshift.check_nightshift()
 	for(var/obj/machinery/firealarm/FA in GLOB.machines)

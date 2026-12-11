@@ -112,18 +112,17 @@ GENETICS SCANNER
 // BLUEMOON ADD START - изменение сканеров здоровья
 /obj/item/healthanalyzer/examine(mob/user)
 	. = ..()
-	. += span_notice("Результаты обследования [GLOB.health_analyzer_allow_chat_mode && user.client?.prefs?.health_analyzer_chat ? "выдаются текстовым отчётом" : "отображаются на медицинском дисплее"].")
-	if(GLOB.health_analyzer_allow_chat_mode)
-		. += span_notice("<b>Alt-Click</b> меняет способ отображения на всех ваших анализаторах.")
+	. += span_notice("Результаты обследования [user.client?.prefs?.health_analyzer_chat ? "выдаются текстовым отчётом" : "отображаются на медицинском дисплее"].")
+	. += span_notice("<b>Alt-клик</b> меняет способ отображения на всех ваших анализаторах.")
 	if(last_msg)
 		. += span_notice("Сохранён отчёт от [last_scan_time]. Используйте анализатор в руке, чтобы открыть его.")
 	if(advanced)
 		. += span_notice("Сканер был улучшен и может проводить более глубокий анализ.")
+	if(offers_discharge)
+		. += econ_discharge_examine()
 
 
 /obj/item/healthanalyzer/AltClick(mob/user)
-	if(!GLOB.health_analyzer_allow_chat_mode)
-		return
 	. = ..()
 	if(!isliving(user) || !user.canUseTopic(src, BE_CLOSE) || !user.client?.prefs)
 		return
@@ -136,7 +135,7 @@ GENETICS SCANNER
 	if(!user.can_read_medical_display())
 		to_chat(user, span_warning("Вы не можете прочитать результаты анализатора, пока ничего не видите."))
 		return
-	if(GLOB.health_analyzer_allow_chat_mode && user.client?.prefs?.health_analyzer_chat)
+	if(user.client?.prefs?.health_analyzer_chat)
 		var/report = get_report(user)
 		if(advanced)
 			report += "<hr><a href='?src=[REF(src)];print_scan=1;scan=[scan_number]'>Распечатать</a>"
@@ -196,7 +195,7 @@ GENETICS SCANNER
 		report = "[print_header]<br>[report]"
 	return report
 
-/obj/item/healthanalyzer/proc/store_scan(mob/user, list/data)
+/obj/item/healthanalyzer/proc/store_scan(mob/user, list/data, mob/living/patient)
 	scan_number++
 	last_msg = data["report"]
 	last_death_report = data["deathReport"] || ""
@@ -208,6 +207,7 @@ GENETICS SCANNER
 	last_scan_time = data["scanTime"]
 	SStgui.update_uis(src)
 	show_results(user)
+	econ_auto_discharge(user, patient)
 
 /obj/item/healthanalyzer/attack(mob/living/M, mob/living/carbon/human/user)
 	if(user.incapacitated())
@@ -254,8 +254,7 @@ GENETICS SCANNER
 	. = ..()
 	if(!isliving(user))
 		return
-	if(GLOB.health_analyzer_allow_chat_mode)
-		LAZYSET(context[SCREENTIP_CONTEXT_ALT_LMB], INTENT_ANY, "Сменить формат отчёта")
+	LAZYSET(context[SCREENTIP_CONTEXT_ALT_LMB], INTENT_ANY, "Сменить формат отчёта")
 	if(user.is_holding(src))
 		LAZYSET(context[SCREENTIP_CONTEXT_LMB], INTENT_ANY, "Открыть последний отчёт")
 	return CONTEXTUAL_SCREENTIP_SET
@@ -268,7 +267,7 @@ GENETICS SCANNER
 	var/report = data["report"]
 	SEND_SIGNAL(M, COMSIG_HEALTH_SCAN, user)
 	if(connected_analyzer)
-		connected_analyzer.store_scan(user, data)
+		connected_analyzer.store_scan(user, data, M)
 	else
 		show_medical_scan(user, data, M, live_source, "Medical", advanced, include_chemistry)
 	return report
@@ -281,7 +280,7 @@ GENETICS SCANNER
 	if(!user.can_read_medical_display() && (QDELETED(live_source) || !live_source.can_monitor_medical_scan(user, patient, scan_kind)))
 		to_chat(user, span_warning("Вы не можете прочитать показания внешнего сканера, пока ничего не видите."))
 		return
-	if(!user.client || (GLOB.health_analyzer_allow_chat_mode && user.client.prefs.health_analyzer_chat))
+	if(!user.client || user.client.prefs?.health_analyzer_chat)
 		var/report = data["report"]
 		if(live_source)
 			report = replacetext(report, "Снимок от", "Показатели на")
@@ -626,6 +625,17 @@ GENETICS SCANNER
 				else if(L.damage && advanced)
 					damage_message += " " + span_info("Метаболизм препаратов сохранён.")
 
+			else if(istype(O, /obj/item/organ/synthetic_radio))
+				var/obj/item/organ/synthetic_radio/R = O
+				if(R.organ_flags & ORGAN_FAILING)
+					damage_message += " " + span_alert("Отказ встроенной радиосистемы; связь недоступна. Требуется ремонт в голове.")
+				else if(R.damage > R.high_threshold)
+					damage_message += " " + span_alert("Радиомодуль сильно повреждён; связь искажается. Требуется ремонт.")
+				else if(R.damage && advanced)
+					damage_message += " " + span_info("Радиомодуль повреждён; возможны помехи.")
+				else if(advanced)
+					temp_message += " " + span_info("Встроенная радиосистема исправна.")
+
 			else if(istype(O, /obj/item/organ/heart))
 				var/obj/item/organ/heart/He = O
 				if(He.organ_flags & ORGAN_FAILING)
@@ -732,6 +742,22 @@ GENETICS SCANNER
 			var/organ_icon = icon2base64html(organ_type, sourceonly = TRUE)
 			missing_organs += list(list("name" = organ_name, "icon" = organ_icon))
 			missing_organ_report += "<b style='white-space:nowrap'><img src='data:image/png;base64,[organ_icon]' width='24' height='24' style='vertical-align:middle'> [html_encode(organ_name)]</b>"
+		if(ishuman(M) && isrobotic(M))
+			var/battery_present = !!H.synth_battery
+			var/charge_percent = battery_present ? clamp(round(H.synth_battery.percent(), 1), 0, 100) : 0
+			var/internal_supply = clamp(round(H.nutrition / NUTRITION_LEVEL_FULL * 100, 1), 0, 100)
+			var/battery_icon = icon2base64html(battery_present ? H.synth_battery : /obj/item/stock_parts/cell, sourceonly = TRUE)
+			var/battery_name = battery_present ? capitalize(H.synth_battery.name) : "Батарея"
+			var/battery_status = battery_present ? "Заряд ячейки: [charge_percent]%. Внутренний запас питания: [internal_supply]%." : "Батарея не установлена. Внутренний запас питания: [internal_supply]%."
+			organ_data += list(list(
+				"name" = battery_name,
+				"icon" = battery_icon,
+				"damage" = null,
+				"status" = battery_status,
+				"warning" = !battery_present || charge_percent <= 20,
+				"critical" = FALSE,
+			))
+			organ_report += "<tr><td style='white-space:nowrap'><img src='data:image/png;base64,[battery_icon]' width='24' height='24' style='vertical-align:middle'> [html_encode(battery_name)]</td>[advanced ? "<td></td>" : ""]<td>[battery_present ? span_info(battery_status) : span_bolddanger(battery_status)]</td></tr>"
 		if(length(organ_data) || length(missing_organs))
 			data["report"] += "<hr><b>Состояние органов</b>"
 			if(length(organ_data))
@@ -1077,6 +1103,7 @@ GENETICS SCANNER
 	name = "first aid analyzer"
 	icon_state = "adv_spectrometer"
 	desc = "A prototype MeLo-Tech medical scanner used to diagnose injuries and recommend treatment for serious wounds, but offers no further insight into the patient's health. You hope the final version is less annoying to read!"
+	offers_discharge = FALSE
 	var/next_encouragement
 	var/greedy
 
@@ -1486,7 +1513,7 @@ GENETICS SCANNER
 	item_state = "nanite_remote"
 	lefthand_file = 'icons/mob/inhands/equipment/medical_lefthand.dmi'
 	righthand_file = 'icons/mob/inhands/equipment/medical_righthand.dmi'
-	desc = "A hand-held body scanner able to detect nanites and their programming."
+	desc = "Ручной сканер тела, способный обнаруживать наниты и их программы."
 	flags_1 = CONDUCT_1
 	item_flags = NOBLUDGEON
 	slot_flags = ITEM_SLOT_BELT
@@ -1525,6 +1552,12 @@ GENETICS SCANNER
 	buffer = list()
 	var/ready = TRUE
 	var/cooldown = 200
+	/// Последний просканированный субъект — заголовок окна.
+	var/subject_name = ""
+	/// Результат последнего анализа: список name/sequence для интерфейса.
+	var/list/last_result
+	/// Мировое время, когда сканер снова будет готов.
+	var/next_ready = 0
 
 /obj/item/sequence_scanner/attack(mob/living/M, mob/living/carbon/human/user)
 	add_fingerprint(user)
@@ -1537,10 +1570,63 @@ GENETICS SCANNER
 		user.visible_message("<span class='notice'>[user] failed to analyse [M]'s genetic sequence.</span>", "<span class='warning'>[M] has no readable genetic sequence!</span>")
 
 /obj/item/sequence_scanner/attack_self(mob/user)
-	display_sequence(user)
+	ui_interact(user)
 
 /obj/item/sequence_scanner/attack_self_tk(mob/user)
 	return
+
+/obj/item/sequence_scanner/ui_state(mob/user)
+	return GLOB.hands_state
+
+/obj/item/sequence_scanner/ui_interact(mob/user, datum/tgui/ui)
+	ui = SStgui.try_update_ui(user, src, ui)
+	if(!ui)
+		ui = new(user, src, "SequenceAnalyzer", "Genetic Sequence Analyzer")
+		ui.open()
+
+/obj/item/sequence_scanner/ui_data(mob/user)
+	var/list/data = list()
+	data["subject"] = subject_name
+	data["ready"] = ready
+	data["cooldown"] = cooldown
+	data["rechargeLeft"] = max(0, next_ready - world.time)
+	data["result"] = last_result
+	var/list/mutations = list()
+	for(var/A in buffer)
+		mutations += list(list(
+			"id" = "[A]",
+			"name" = get_display_name(A),
+			"discovered" = !!(A in discovered),
+		))
+	data["mutations"] = mutations
+	return data
+
+/obj/item/sequence_scanner/ui_act(action, list/params, datum/tgui/ui, datum/ui_state/state)
+	. = ..()
+	if(. || !isliving(usr) || !usr.canUseTopic(src, BE_CLOSE, FALSE, NO_TK))
+		return TRUE
+	switch(action)
+		if("analyze")
+			if(!ready)
+				return TRUE
+			var/mutation = text2path(params["mutation"]) || params["mutation"]
+			if(!mutation || !(mutation in buffer))
+				return TRUE
+			var/sequence = buffer[mutation]
+			if(!sequence)
+				return TRUE
+			var/display = decode_sequence(sequence)
+			last_result = list("name" = get_display_name(mutation), "sequence" = display)
+			to_chat(usr, "<span class='boldnotice'>[display]</span><br>")
+			ready = FALSE
+			icon_state = "[icon_state]_recharging"
+			next_ready = world.time + cooldown
+			addtimer(CALLBACK(src, PROC_REF(recharge)), cooldown, TIMER_UNIQUE)
+			return TRUE
+		if("chat")
+			if(last_result)
+				to_chat(usr, "<span class='boldnotice'>[last_result["sequence"]]</span><br>")
+			return TRUE
 
 /obj/item/sequence_scanner/afterattack(obj/O, mob/user, proximity)
 	. = ..()
@@ -1558,7 +1644,9 @@ GENETICS SCANNER
 /obj/item/sequence_scanner/proc/gene_scan(mob/living/carbon/C, mob/living/user)
 	if(!iscarbon(C) || !C.has_dna() || HAS_TRAIT(C, TRAIT_ROBOTIC_ORGANISM)) // BLUEMOON ADD - у синтетиков "нет" генов, полезных для хранилища
 		return
-	buffer = C.dna.mutation_index
+	buffer = C.dna.mutation_index.Copy()
+	subject_name = C.name
+	last_result = null
 	var/text = "<span class='notice'>Subject [C.name]'s DNA sequence has been saved to buffer.</span>"
 	if(LAZYLEN(buffer))
 		text += "<hr>"
@@ -1567,39 +1655,20 @@ GENETICS SCANNER
 			lines += "<span class='notice'>[get_display_name(A)]</span>"
 		text += lines.Join("\n")
 	to_chat(user, examine_block(text))
+	SStgui.update_uis(src)
 
-
-/obj/item/sequence_scanner/proc/display_sequence(mob/living/user)
-	if(!LAZYLEN(buffer) || !ready)
-		return
-	var/list/options = list()
-	for(var/A in buffer)
-		options += get_display_name(A)
-
-	var/answer = input(user, "Analyze Potential", "Sequence Analyzer")  as null|anything in sort_list(options)
-	if(answer && ready && user.canUseTopic(src, BE_CLOSE, FALSE, NO_TK))
-		var/sequence
-		for(var/A in buffer) //this physically hurts but i dont know what anything else short of an assoc list
-			if(get_display_name(A) == answer)
-				sequence = buffer[A]
-				break
-
-		if(sequence)
-			var/display
-			for(var/i in 0 to length_char(sequence) / DNA_MUTATION_BLOCKS-1)
-				if(i)
-					display += "-"
-				display += copytext_char(sequence, 1 + i*DNA_MUTATION_BLOCKS, DNA_MUTATION_BLOCKS*(1+i) + 1)
-
-			to_chat(user, "<span class='boldnotice'>[display]</span><br>")
-
-		ready = FALSE
-		icon_state = "[icon_state]_recharging"
-		addtimer(CALLBACK(src, PROC_REF(recharge)), cooldown, TIMER_UNIQUE)
+/// Разворачивает последовательность в читаемые блоки через дефис.
+/obj/item/sequence_scanner/proc/decode_sequence(sequence)
+	. = ""
+	for(var/i in 0 to length_char(sequence) / DNA_MUTATION_BLOCKS-1)
+		if(i)
+			. += "-"
+		. += copytext_char(sequence, 1 + i*DNA_MUTATION_BLOCKS, DNA_MUTATION_BLOCKS*(1+i) + 1)
 
 /obj/item/sequence_scanner/proc/recharge()
 	icon_state = initial(icon_state)
 	ready = TRUE
+	next_ready = 0
 
 /obj/item/sequence_scanner/proc/get_display_name(mutation)
 	var/datum/mutation/human/HM = GET_INITIALIZED_MUTATION(mutation)

@@ -1,5 +1,6 @@
 /mob/living/Login()
 	..()
+	check_speech_manner_owner()
 	//Mind updates
 	sync_mind()
 //ambition start
@@ -19,6 +20,7 @@
 
 	update_damage_hud()
 	update_health_hud()
+	update_fov_client()
 
 	var/turf/T = get_turf(src)
 	if (isturf(T))

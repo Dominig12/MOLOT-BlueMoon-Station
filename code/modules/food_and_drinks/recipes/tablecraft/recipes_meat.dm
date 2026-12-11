@@ -20,6 +20,44 @@
 	result = /obj/item/reagent_containers/food/snacks/kebab/monkey
 	subcategory = CAT_MEAT
 
+/datum/crafting_recipe/food/shawarma
+	cooking_method = NONE
+	name = "Shawarma"
+	reqs = list(
+		/obj/item/reagent_containers/food/snacks/meat/ready_kebab = 1,
+		/obj/item/reagent_containers/food/snacks/grown/tomato = 1,
+		/obj/item/reagent_containers/food/snacks/grown/cabbage = 1,
+		/datum/reagent/consumable/mayonnaise = 5
+	)
+	result = /obj/item/reagent_containers/food/snacks/shawarma
+	subcategory = CAT_MEAT
+
+/datum/crafting_recipe/food/shawarma_cheese
+	cooking_method = NONE
+	name = "Cheese shawarma"
+	reqs = list(
+		/obj/item/reagent_containers/food/snacks/meat/ready_kebab = 1,
+		/obj/item/reagent_containers/food/snacks/grown/tomato = 1,
+		/obj/item/reagent_containers/food/snacks/grown/cabbage = 1,
+		/obj/item/reagent_containers/food/snacks/store/cheesewheel = 1,
+		/datum/reagent/consumable/mayonnaise = 5
+	)
+	result = /obj/item/reagent_containers/food/snacks/shawarma/cheese
+	subcategory = CAT_MEAT
+
+/datum/crafting_recipe/food/shawarma_spicy
+	cooking_method = NONE
+	name = "Spicy shawarma"
+	reqs = list(
+		/obj/item/reagent_containers/food/snacks/meat/ready_kebab = 1,
+		/obj/item/reagent_containers/food/snacks/grown/tomato = 1,
+		/obj/item/reagent_containers/food/snacks/grown/cabbage = 1,
+		/obj/item/reagent_containers/food/snacks/grown/chili = 1,
+		/datum/reagent/consumable/mayonnaise = 5
+	)
+	result = /obj/item/reagent_containers/food/snacks/shawarma/spicy
+	subcategory = CAT_MEAT
+
 /datum/crafting_recipe/food/tofukebab
 	name = "Tofu kebab"
 	reqs = list(
@@ -67,6 +105,7 @@
 ////////////////////////////////////////////////MISC RECIPE's////////////////////////////////////////////////
 
 /datum/crafting_recipe/food/meatslab
+	cooking_method = NONE
 	name = "Meat Slab"
 	reqs = list(
 		/obj/item/reagent_containers/food/snacks/meat/rawcutlet = 3,
@@ -87,6 +126,7 @@
 	subcategory = CAT_MEAT
 
 /datum/crafting_recipe/food/nugget
+	cooking_method = COOK_FRYER
 	name = "Chicken nugget"
 	reqs = list(
 		/obj/item/reagent_containers/food/snacks/meat/cutlet = 1
@@ -106,6 +146,7 @@
 	subcategory = CAT_MEAT
 
 /datum/crafting_recipe/food/corndog
+	cooking_method = COOK_FRYER
 	name = "Corndog meal"
 	reqs = list(
 		/obj/item/stack/rods = 1,
@@ -128,6 +169,7 @@
 	subcategory = CAT_MEAT
 
 /datum/crafting_recipe/food/bearsteak
+	cooking_method = NONE // This recipe is flambéed with a lighter.
 	name = "Filet migrawr"
 	reqs = list(
 		/datum/reagent/consumable/ethanol/manly_dorf = 5,
@@ -157,6 +199,7 @@
 	subcategory = CAT_MEAT
 
 /datum/crafting_recipe/food/meatloaf
+	cooking_method = COOK_OVEN
 	name = "Meatloaf"
 	reqs = list(
 		/obj/item/reagent_containers/food/snacks/meat/cutlet = 4,
@@ -167,6 +210,7 @@
 	subcategory = CAT_MEAT
 
 /datum/crafting_recipe/food/pigblanket
+	cooking_method = COOK_OVEN
 	name = "Pig in a Blanket"
 	reqs = list(
 		/obj/item/reagent_containers/food/snacks/bun = 1,
@@ -204,6 +248,7 @@
 	subcategory = CAT_MEAT
 
 /datum/crafting_recipe/food/gumbo
+	cooking_method = COOK_STOVE
 	name = "Black eyed gumbo"
 	reqs = list(
 		/obj/item/reagent_containers/food/snacks/salad/boiledrice = 1,
@@ -215,6 +260,7 @@
 	subcategory = CAT_MEAT
 
 /datum/crafting_recipe/food/goliathcalamari
+	cooking_method = COOK_FRYER
 	name = "Goliath Calamari"
 	reqs = list(
 		/obj/item/reagent_containers/food/snacks/meat/slab/goliath = 2,
@@ -225,6 +271,7 @@
 
 // MARTIAN //
 /datum/crafting_recipe/food/katsu_fillet
+	cooking_method = COOK_FRYER
 	name = "Katsu fillet"
 	reqs = list(
 		/obj/item/reagent_containers/food/snacks/meat/rawcutlet = 1,
@@ -234,6 +281,7 @@
 	subcategory = CAT_EAST
 
 /datum/crafting_recipe/food/surstromming
+	cooking_method = NONE
 	name = "Surstromming"
 	reqs = list(
 		/obj/item/reagent_containers/food/snacks/carpmeat = 10,

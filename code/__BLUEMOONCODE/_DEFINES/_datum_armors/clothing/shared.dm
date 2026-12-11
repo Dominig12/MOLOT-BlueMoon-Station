@@ -1,41 +1,54 @@
 /datum/armor/cbrn
-	melee = 5
-	bullet = 0
-	laser = 5
-	energy = 5
-	bomb = 0
+	melee = 15
+	bullet = 15
+	laser = 15
+	energy = 15
+	bomb = 25
 	bio = 100
 	rad = 100
-	fire = 40
+	fire = 50
 	acid = 100
 	magic = 0
-	wound = 0
+	wound = 25
 
 /datum/armor/cbrn_engineering
-	melee = 5
-	bullet = 0
-	laser = 5
-	energy = 5
-	bomb = 0
+	melee = 15
+	bullet = 15
+	laser = 15
+	energy = 15
+	bomb = 25
 	bio = 100
 	rad = 100
 	fire = 100
 	acid = 100
 	magic = 0
-	wound = 0
+	wound = 25
 
-/datum/armor/cbrn_mopp
-	melee = 10
-	bullet = 0
-	laser = 10
-	energy = 10
-	bomb = 10
+/datum/armor/suit_mopp
+	melee = 35
+	bullet = 35
+	laser = 35
+	energy = 25
+	bomb = 25
 	bio = 100
 	rad = 100
-	fire = 40
+	fire = 50
 	acid = 100
 	magic = 0
-	wound = 0
+	wound = 25
+
+/datum/armor/suit_advance
+	melee = 45
+	bullet = 35
+	laser = 50
+	energy = 50
+	bomb = 50
+	bio = 100
+	rad = 100
+	fire = 100
+	acid = 100
+	magic = 0
+	wound = 50
 
 /datum/armor/centcom_winter
 	melee = 40
@@ -271,32 +284,6 @@
 	magic = 0
 	wound = 0
 
-/datum/armor/cargo
-	melee = 5
-	bullet = 5
-	laser = 5
-	energy = 5
-	bomb = 10
-	bio = 100
-	rad = 100
-	fire = 100
-	acid = 100
-	magic = 0
-	wound = 0
-
-/datum/armor/science
-	melee = 5
-	bullet = 0
-	laser = 5
-	energy = 5
-	bomb = 20
-	bio = 100
-	rad = 100
-	fire = 40
-	acid = 100
-	magic = 0
-	wound = 0
-
 /datum/armor/clothing_changeling
 	melee = 70
 	bullet = 60
@@ -376,9 +363,9 @@
 	wound = 0
 
 /datum/armor/military
-	melee = 20
-	bullet = 40
-	laser = 40
+	melee = 30
+	bullet = 60
+	laser = 60
 	energy = 50
 	bomb = 25
 	bio = 0

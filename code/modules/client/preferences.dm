@@ -7,6 +7,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/default_slot = 1				//Holder so it doesn't default to slot 1, rather the last one used
 	var/max_save_slots = 40
 	var/character_slot_name = ""
+	var/syndimatic_character_id
 	var/last_ip
 	/// Last CID the person was seen on
 	var/last_id
@@ -14,7 +15,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/log_clicks = FALSE
 	/// Characters they have joined the round under - Lazylist of names
 	var/list/characters_joined_as
-	/// Slots they have joined the round under - Lazylist of numbers
+	// Слоты, которыми игрок вошёл в смену. Ключ — номер слота строкой, значение — данные для сохранения в конце смены.
 	var/list/slots_joined_as
 	/// Are we currently subject to respawn restrictions? Usually set by us using the "respawn" verb, but can be lifted by admins.
 	var/respawn_restrictions_active = FALSE
@@ -54,8 +55,11 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/enable_tips = TRUE
 	var/tip_delay = 500 //tip delay in milliseconds
 
+	//Отображение человека во вкладке Who
+	var/show_in_who = TRUE
+
 	//Antag preferences
-	var/list/be_special = list()		//Special role selection. ROLE_INTEQ being missing means they will never be antag!
+	var/list/be_special = list(ROLE_SWARMER = ANTAG_PRIORITY_HIGH, ROLE_GLITCH = ANTAG_PRIORITY_HIGH)
 	var/tmp/old_be_special = 0			//Bitflag version of be_special, used to update old savefiles and nothing more
 										//If it's 0, that's good, if it's anything but 0, the owner of this prefs file's antag choices were,
 										//autocorrected this round, not that you'd need to check that.
@@ -77,6 +81,25 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	///Whether non-mob messages will be displayed, such as machine vendor announcements. Requires chat_on_map to have effect. Boolean.
 	var/see_chat_non_mob = TRUE
 	var/runechat_anim = RUNECHAT_ANIM_RISE
+	/// Реплика над головой передаёт эффект речи движением и оттенком
+	var/runechat_speech_fx = TRUE
+	var/runechat_lifespan_percent = 100
+	var/runechat_text_size = RUNECHAT_SIZE_NORMAL
+	var/runechat_font = RUNECHAT_FONT_DEFAULT
+	var/runechat_backdrop = RUNECHAT_BACKDROP_NONE
+	var/runechat_outline = 1
+	var/runechat_outline_color = RUNECHAT_OUTLINE_BLACK
+	var/runechat_opacity = RUNECHAT_OPACITY_MAX
+	var/runechat_color_mode = RUNECHAT_COLOR_NAME
+	var/runechat_custom_color = "#ffffff"
+	var/runechat_width = RUNECHAT_WIDTH_NORMAL
+	var/runechat_exit = RUNECHAT_EXIT_FADE
+	var/runechat_stack_limit = RUNECHAT_STACK_UNLIMITED
+	var/runechat_show_whisper = TRUE
+	var/runechat_show_self = TRUE
+	/// Значки языка и рации перед репликой
+	var/runechat_show_icons = TRUE
+	COOLDOWN_DECLARE(runechat_preview_cooldown)
 	/// Custom Keybindings
 	var/list/key_bindings = list()
 	/// List with a key string associated to a list of keybindings. Unlike key_bindings, this one operates on raw key, allowing for binding a key that triggers regardless of if a modifier is depressed as long as the raw key is sent.
@@ -100,6 +123,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/adminhelp_windowflash = TRUE
 	var/windownoise = TRUE
 	var/examine_headshots = TRUE
+	var/syndimatic_notifications = TRUE
 	var/mood_vignette = TRUE
 	var/toggles = TOGGLES_DEFAULT
 	var/sound_toggles = SOUND_BUTTONS
@@ -136,6 +160,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/hardsuit_tail_style = null // Пока не используется. Вскоре нужно будет бахнуть новых спрайтов.
 	var/custom_blood_color = FALSE
 	var/blood_color = BLOOD_COLOR_UNIVERSAL
+	var/blood_type = BLOOD_TYPE_RANDOM
 
 	var/uses_glasses_colour = 0
 	var/surgical_disable_radial = FALSE 		// BLUEMOON ADD
@@ -194,6 +219,8 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/facial_hair_color = "000000"		//Facial hair color
 	var/grad_style						//Hair gradient style
 	var/grad_color = "FFFFFF"			//Hair gradient color
+	var/list/hair_paint
+	var/list/facial_hair_paint
 	var/skin_tone = "caucasian1"		//Skin color
 	var/use_custom_skin_tone = FALSE
 	var/left_eye_color = "000000"		//Eye color
@@ -206,7 +233,6 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 "mcolor2" = "FFFFFF",
 "mcolor3" = "FFFFFF",
 "tail_lizard" = "Smooth",
-"tail_human" = "None",
 "snout" = "Round",
 "horns" = "None",
 "horns_color" = "85615a",
@@ -242,6 +268,14 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 "cock_shape" = DEF_COCK_SHAPE,
 "cock_length" = COCK_SIZE_DEF,
 "cock_diameter_ratio" = COCK_DIAMETER_RATIO_DEF,
+"cock_dynamic_size" = FALSE,
+"cock_sprite_size" = COCK_SPRITE_SIZE_AUTO,
+"cock_flaccid_sprite_size" = COCK_SPRITE_SIZE_AUTO,
+"cock_erect_sprite_size" = COCK_SPRITE_SIZE_AUTO,
+"cock_flaccid_length" = COCK_SIZE_DEF,
+"cock_flaccid_width" = COCK_SIZE_DEF * COCK_DIAMETER_RATIO_DEF,
+"cock_erect_length" = COCK_SIZE_DEF,
+"cock_erect_width" = COCK_SIZE_DEF * COCK_DIAMETER_RATIO_DEF,
 "cock_color" = "ffffff",
 "cock_taur" = FALSE,
 "has_balls" = FALSE,
@@ -302,6 +336,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 "flavor_text" = "",
 "naked_flavor_text" = "", //SPLURT edit
 "silicon_flavor_text" = "",
+"auto_borg_headshot" = TRUE,
 "custom_species_lore" = "",
 "custom_deathgasp" = "застывает и падает без сил, глаза мертвы и безжизненны...", // BLUEMOON ADD - пользовательский эмоут смерти
 "custom_deathsound" = "По умолчанию", // BLUEMOON ADD - пользовательский эмоут смерти
@@ -310,6 +345,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 "meat_type" = "Mammalian",
 "body_model" = MALE,
 "body_size" = RESIZE_DEFAULT_SIZE,
+"character_height" = CHARACTER_HEIGHT_AVERAGE,
 "fuzzy" = FALSE,
 "color_scheme" = OLD_CHARACTER_COLORING,
 "neckfire" = FALSE,
@@ -370,6 +406,9 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/clientfps = 120
 
 	// Sound volume preferences
+	var/sound_reverb = TRUE
+	var/sound_volume_master = 100
+	var/sound_volume_buttons = 100
 	var/sound_volume_midi = 100
 	var/sound_volume_ambience = 27
 	var/sound_volume_ship_ambience = 35
@@ -398,6 +437,8 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/lighting_lamp_brightness = LIGHTING_LAMP_BRIGHTNESS_DEFAULT
 	var/lighting_bloom_intensity = LIGHTING_BLOOM_INTENSITY_DEFAULT
 	var/lighting_quality = LIGHTING_QUALITY_DEFAULT
+	/// Затемнение экрана вместо блюра при близорукости.
+	var/nearsigh_darkening = FALSE
 	///Should we automatically fit the viewport?
 	var/auto_fit_viewport = FALSE
 	///Should we be in the widescreen mode set by the config?
@@ -501,6 +542,8 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/list/scars_list = list("1" = "", "2" = "", "3" = "", "4" = "", "5" = "")
 	/// Which of the 5 persistent scar slots we randomly roll to load for this round, if enabled. Actually rolled in [/datum/preferences/proc/load_character(slot)]
 	var/scars_index = 1
+	// Сохранённая модель NIF и список установленных программ в JSON.
+	var/nif_persistent_data
 
 	var/hide_ckey = FALSE //pref for hiding if your ckey shows round-end or not
 
@@ -591,6 +634,16 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/list/podlauncher_presets = list()
 	// Формат отчётов всех медицинских анализаторов пользователя; по умолчанию TGUI.
 	var/health_analyzer_chat = FALSE
+	var/list/custom_emote_groups = list()
+	var/list/custom_emote_chat_order = list()
+	var/amplify_department_radio = FALSE
+	// Ноль означает максимальный лимит фотографий для текущего уровня подписки.
+	var/syndimatic_photo_limit = 0
+	var/syndimatic_follow_notifications = TRUE
+	var/list/custom_emote_chat_panel = list()
+	var/custom_emote_sync = FALSE
+	var/alt_click_turf_mode = ALT_CLICK_TURF_ALWAYS
+	var/character_setup_appearance_split_view = TRUE
 
 /datum/preferences/proc/get_vending_layout(machine_type)
 	return vending_layouts["[machine_type]"] || "grid"
@@ -648,10 +701,13 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	return
 
 /datum/preferences/Destroy(force)
-	// Буфер одиночных записей дописываем: это одно открытие файла и только если
+	// Буфер одиночных записей дописываем (в журнал или открытый файл) и только если
 	// в буфере что-то есть. Полную запись (pref_queue/char_queue) НЕ форсируем -
 	// она стоит сотню WRITE_FILE, а её данные и так лежат в переменных датума.
 	flush_single_prefs()
+	GLOB.player_save_migration_queue -= src
+	// Перенос без буфера никому не нужен до следующей правки; копия .sav закрывается.
+	player_save_storage?.abort_migration()
 	if(pref_queue)
 		deltimer(pref_queue)
 		pref_queue = null
@@ -672,6 +728,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 			continue
 		GLOB.preferences_datums -= registered_ckey
 		break
+	slots_joined_as = null
 	// Датум вида принадлежит только префам (все присвоения pref_species - new, мобу уходит
 	// тип, а не экземпляр), ссылок со стороны нет - хватает отпустить, рефкаунт освободит.
 	pref_species = null
@@ -864,6 +921,7 @@ GLOBAL_LIST_INIT(body_mod_organ_groups, list(
 			list("id" = "organic", "label" = "Обычные", "cost" = 0),
 			list("id" = "robotic", "label" = "Кибернетические", "cost" = 0, "path" = /obj/item/organ/eyes/robotic),
 			list("id" = "glow", "label" = "Светящиеся", "cost" = 1, "path" = /obj/item/organ/eyes/robotic/toggled/glow),
+			list("id" = "kiroshi", "label" = "Оптика Кироши", "cost" = 1, "path" = /obj/item/organ/cyberimp/eyes/optical/kiroshi),
 		),
 	),
 	list(
@@ -927,6 +985,15 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	list("id" = "disrobe", "label" = "Мгновенное раздевание", "desc" = "Кнопка мгновенно сбрасывает всю надетую одежду.", "cost" = 0, "path" = /obj/item/implant/disrobe),
 	list("id" = "genital_fluid", "label" = "Жидкостный индуктор", "desc" = "Позволяет вырабатывать генитальную жидкость заданного реагента. (груди)", "cost" = 0, "path" = /obj/item/implant/genital_fluid),
 	list("id" = "breathing_tube", "label" = "Дыхательная трубка", "desc" = "Киберимплант в горле: позволяет дышать без лёгких и не снимать шлем ради дыхания.", "cost" = 1, "path" = /obj/item/organ/cyberimp/mouth/breathing_tube, "organ" = TRUE),
+	// Кибернетические импланты из обновления: одна и та же группа занимает одни и те же слоты.
+	list("id" = "lynx_paws", "label" = "Лапы рыси", "desc" = "Звукопоглощающие подушечки и искусственные нервы в обеих стопах. Шаги становятся беззвучными.", "cost" = 1, "path" = /obj/item/organ/cyberimp/leg/lynx_paws, "organ" = TRUE, "group" = "leg_augments"),
+	list("id" = "reinforced_tendons", "label" = "Усиленные сухожилия", "desc" = "Синтетические сухожилия обеих ног с микросерво: позволяют совершить второй прыжок в воздухе.", "cost" = 1, "path" = /obj/item/organ/cyberimp/leg/tendons, "organ" = TRUE, "group" = "leg_augments"),
+	list("id" = "fortified_ankles", "label" = "Усиленные лодыжки", "desc" = "Гидравлические поршни в лодыжках: рывок вперёд по направлению взгляда.", "cost" = 1, "path" = /obj/item/organ/cyberimp/leg/ankles, "organ" = TRUE, "group" = "leg_augments"),
+	list("id" = "corp_blood_pump", "label" = "Корпоративная кровяная помпа", "desc" = "Насос перекачивает кровь и ускоряет заживление, а при активации мгновенно восстанавливает синтетическую плоть.", "cost" = 4, "path" = /obj/item/organ/cyberimp/chest/blood_pump/sec_level, "organ" = TRUE),
+	list("id" = "razor_claws", "label" = "Выдвижные когти", "desc" = "Пара выдвижных когтей из лёгкого сплава: при выборе в редакторе имплант получают обе руки.", "cost" = 3, "path" = /obj/item/organ/cyberimp/arm/razor_claws, "offhand_path" = /obj/item/organ/cyberimp/arm/razor_claws/left, "organ" = TRUE, "group" = "arm_augments"),
+	list("id" = "subdermal_armor", "label" = "Подкожная броня", "desc" = "Композитные пластины под кожей: снижают урон от ближнего боя, пуль и лазеров.", "cost" = 6, "path" = /obj/item/organ/cyberimp/chest/subdermal_armor, "organ" = TRUE),
+	list("id" = "reinforced_skeleton", "label" = "Усиленный скелет", "desc" = "Углеродный эндоскелет: увеличивает запас здоровья.", "cost" = 6, "path" = /obj/item/organ/cyberimp/chest/reinforced_skeleton, "organ" = TRUE),
+	list("id" = "nutriment_pump", "label" = "Питательный насос", "desc" = "Синтезирует небольшую порцию питательных веществ в кровь при голоде.", "cost" = 1, "path" = /obj/item/organ/cyberimp/chest/nutriment, "organ" = TRUE),
 ))
 
 /datum/preferences/proc/body_mod_organ_group(slot)
@@ -937,6 +1004,16 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 
 /datum/preferences/proc/body_mod_has_robotic_eyes()
 	return pref_species && (ROBOTIC_LIMBS in pref_species.species_traits) && pref_species.mutanteyes != /obj/item/organ/eyes
+
+/// У некоторых видов (синты, IPC и т.п.) в руке уже стоит встроенный киберимплант —
+/// например, силовой кабель. Он занимает слот руки, поэтому выбирать импланты рук нельзя.
+/datum/preferences/proc/body_mod_has_mutant_arm_augment()
+	if(!pref_species || !islist(pref_species.mutant_organs))
+		return FALSE
+	for(var/organ_path in pref_species.mutant_organs)
+		if(ispath(organ_path, /obj/item/organ/cyberimp/arm))
+			return TRUE
+	return FALSE
 
 /// Общий датум для эээ ну вы поняли тут понятно все
 /datum/preferences/proc/body_mod_organ_option_available(slot, list/option)
@@ -967,6 +1044,51 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 		if(option["id"] == implant_id)
 			return option
 	return null
+
+/// Импланты, которые занимают те же слоты, что и указанный: их выбор взаимоисключающий.
+/datum/preferences/proc/body_mod_implant_conflicts(implant_id, list/selected_implants = implant_mods)
+	. = list()
+	var/list/option = body_mod_implant_option(implant_id)
+	if(!option)
+		return
+	var/group = option["group"]
+	var/organ_slot = option["organ_slot"]
+	for(var/other_id in selected_implants)
+		if(other_id == implant_id)
+			continue
+		var/list/other = body_mod_implant_option(other_id)
+		if(!other)
+			continue
+		if(group && other["group"] == group)
+			. += other_id
+		else if(organ_slot && other["organ_slot"] == organ_slot)
+			. += other_id
+
+/// Причина, по которой имплант нельзя выбрать в редакторе, или null.
+/datum/preferences/proc/body_mod_implant_lock_reason(list/option)
+	if(!option)
+		return null
+	if(option["group"] == "arm_augments" && body_mod_has_mutant_arm_augment())
+		return "У этого вида в руке уже установлен встроенный киберимплант, поэтому дополнительные импланты рук недоступны."
+	return null
+
+/// Имплант нельзя поставить, если вид запрещает замену занимаемого им органа (например, глаза у вида с мутантными глазами).
+/datum/preferences/proc/body_mod_implant_locked(list/option)
+	if(!option)
+		return FALSE
+	if(body_mod_implant_lock_reason(option))
+		return TRUE
+	if(!option["organ_slot"])
+		return FALSE
+	return body_mod_organ_locked(option["organ_slot"])
+
+/// Стоимость импланта с учётом возврата за снимаемые конфликтующие импланты.
+/datum/preferences/proc/body_mod_implant_swap_refund(implant_id, list/selected_implants = implant_mods)
+	. = 0
+	for(var/conflicting_id in body_mod_implant_conflicts(implant_id, selected_implants))
+		var/list/conflicting = body_mod_implant_option(conflicting_id)
+		if(conflicting && !body_mod_implant_locked(conflicting))
+			. += conflicting["cost"]
 
 /datum/preferences/proc/body_mod_organ_locked(slot)
 	if(!pref_species)
@@ -1009,10 +1131,21 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 			. += option["cost"]
 	for(var/implant_id in selected_implants)
 		var/list/option = body_mod_implant_option(implant_id)
-		if(option)
+		if(option && !body_mod_implant_locked(option))
 			. += option["cost"]
 
+/// Кироши раньше был отдельным имплантом, теперь это выбор в группе глаз.
+/datum/preferences/proc/migrate_kiroshi_body_mod(list/selected_organs = organ_mods, list/selected_implants = implant_mods)
+	if(!islist(selected_organs) || !islist(selected_implants))
+		return
+	if(!selected_implants["kiroshi_optics"])
+		return
+	selected_implants -= "kiroshi_optics"
+	if(!body_mod_organ_locked(ORGAN_SLOT_EYES))
+		selected_organs[ORGAN_SLOT_EYES] = "kiroshi"
+
 /datum/preferences/proc/sanitize_body_mods()
+	migrate_kiroshi_body_mod()
 	if(islist(organ_mods) && organ_mods[ORGAN_SLOT_BREATHING_TUBE])
 		if(!islist(implant_mods))
 			implant_mods = list()
@@ -1030,8 +1163,14 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	if(islist(implant_mods))
 		for(var/implant_id in implant_mods)
 			var/list/option = body_mod_implant_option("[implant_id]")
-			if(!option)
+			if(!option || body_mod_implant_locked(option))
 				continue
+			// Взаимоисключающие импланты (руки, ноги, глаза) оставляем только первый.
+			if(length(body_mod_implant_conflicts(option["id"], clean_implants)))
+				continue
+			// Имплант заменяет выбранный в той же вкладке орган; приоритет у импланта.
+			if(option["organ_slot"])
+				organ_mods -= option["organ_slot"]
 			clean_implants[option["id"]] = TRUE
 	implant_mods = clean_implants
 
@@ -1042,8 +1181,17 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 			dropped += slot
 	for(var/slot in dropped)
 		organ_mods -= slot
+	// Импланты, недоступные виду (например, руки у синтов с силовым кабелем), тоже снимаем.
+	var/list/dropped_implants = list()
+	for(var/implant_id in implant_mods)
+		var/list/option = body_mod_implant_option(implant_id)
+		if(option && body_mod_implant_locked(option))
+			dropped_implants += implant_id
+	for(var/implant_id in dropped_implants)
+		implant_mods -= implant_id
 
 /datum/preferences/proc/migrate_legacy_body_mods(list/quirks = all_quirks, list/selected_organs = organ_mods, list/selected_implants = implant_mods)
+	migrate_kiroshi_body_mod(selected_organs, selected_implants)
 	if(islist(selected_organs) && selected_organs[ORGAN_SLOT_BREATHING_TUBE])
 		if(!islist(selected_implants))
 			selected_implants = list()
@@ -1120,14 +1268,22 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 		new_organ.Insert(character)
 	for(var/implant_id in implant_mods)
 		var/list/option = body_mod_implant_option(implant_id)
-		if(!option || !option["path"])
+		if(!option || !option["path"] || body_mod_implant_locked(option))
 			continue
 		var/new_path = option["path"]
 		if(option["organ"])
-			if(locate(new_path) in character.internal_organs)
-				continue
-			var/obj/item/organ/new_organ = new new_path
-			new_organ.Insert(character)
+			// Некоторые импланты (когти) в редакторе ставятся парой: отдельный однорукий
+			// имплант на каждую руку. Сам тип при этом не занимает оба слота принудительно.
+			var/list/organ_paths = list(new_path)
+			var/offhand_path = option["offhand_path"]
+			if(offhand_path)
+				organ_paths += offhand_path
+			for(var/organ_path in organ_paths)
+				if(locate(organ_path) in character.internal_organs)
+					continue
+				var/obj/item/organ/new_organ = new organ_path
+				// drop_if_replaced = FALSE: заменённый орган удаляется, а не падает на пол при спавне.
+				new_organ.Insert(character, FALSE, FALSE)
 			continue
 		if(locate(new_path) in character.implants)
 			continue
@@ -1135,8 +1291,41 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 		if(!new_implant.implant(character, null, TRUE, TRUE))
 			qdel(new_implant)
 
+/// Боевые импланты (флаг "combat_permit" в ростере) требуют именного разрешения на использование.
+/// Выдаёт пермит и вешает его на форму; вызывается после выдачи экипировки, когда есть форма и ID-карта.
+/datum/preferences/proc/apply_combat_implant_permits(mob/living/carbon/human/character)
+	if(!ishuman(character) || !islist(implant_mods))
+		return
+	var/list/authorized = list()
+	for(var/implant_id in implant_mods)
+		var/list/option = body_mod_implant_option(implant_id)
+		if(!option || !option["combat_permit"] || !option["path"] || body_mod_implant_locked(option))
+			continue
+		var/obj/item/organ/implant_path = option["path"]
+		var/min_code = initial(implant_path.active_security_level)
+		if(isnull(min_code))
+			continue
+		authorized += list(list("name" = option["label"], "code" = min_code))
+	if(!length(authorized))
+		return
+	var/obj/item/clothing/under/uniform = character.get_item_by_slot(ITEM_SLOT_ICLOTHING)
+	if(!istype(uniform))
+		return
+	// Повторная выдача не плодит дубликаты: существующий пермит просто переоформляется.
+	var/obj/item/clothing/accessory/permit/special/combat_implants/permit = locate() in uniform.accessories_attached
+	if(permit)
+		permit.authorize_implants(authorized)
+		if(!permit.first_inited)
+			permit.bind_to_user(character, TRUE)
+		return
+	permit = new(character)
+	permit.authorize_implants(authorized)
+	permit.bind_to_user(character, TRUE)
+	if(!uniform.attach_accessory(permit, character, TRUE))
+		character.equip_to_slot_or_del(permit, ITEM_SLOT_BACKPACK, TRUE)
+
 /datum/preferences/proc/quirk_balance(list/selected_quirks = all_quirks)
-	var/bal = 0
+	var/bal = BASE_QUIRK_BALANCE
 	for(var/V in selected_quirks)
 		var/datum/quirk/T = SSquirks.quirks[V]
 		if(T)
@@ -1175,10 +1364,15 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 			.++
 
 /datum/preferences/proc/get_sound_volume(sound_id)
-	var/varname = "sound_volume_[sound_id]"
-	. = vars[varname]
-	if(isnull(.))
-		return 100
+	var/master = vars["sound_volume_master"]
+	if(!isnum(master))
+		master = 100
+	if(sound_id == "master")
+		return clamp(master, 0, 100)
+	var/volume = 100
+	if(sound_id && (sound_id in GLOB.sound_category_toggles) && !isnull(vars["sound_volume_[sound_id]"]))
+		volume = vars["sound_volume_[sound_id]"]
+	. = volume * clamp(master, 0, 100) / 100
 
 // Административная выдача пересоздаёт квирки со всеми стартовыми эффектами и вещами.
 /datum/preferences/proc/apply_spawn_quirks(mob/living/character, obj/item/new_heirloom)
@@ -1282,10 +1476,21 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 		save_character()
 
 	character.dna.features = features.Copy()
+	var/can_draw = hair_paint_allowed(parent)
+	character.dna.features["mam_body_markings"] = appearance_paint_copy_markings(features["mam_body_markings"], include_paint = can_draw)
+	if(!can_draw)
+		character.dna.features -= "appearance_paint"
 	// Смена вида не должна увидеть временно пустой выбор и пересоздать повреждённую анатомию.
 	character.dna.features["innate_features"] = valid_innate_features()
 
 	character.set_species(chosen_species, icon_update = FALSE, pref_load = TRUE)
+	if(character.dna.species.can_choose_blood_type() && (blood_type in GLOB.regular_bloods))
+		character.dna.set_blood_type(blood_type)
+	if(can_draw)
+		if(hair_paint)
+			character.dna.features["hair_paint"] = hair_paint
+		if(facial_hair_paint)
+			character.dna.features["facial_hair_paint"] = facial_hair_paint
 	character.dna.species.eye_type = eye_type
 	if(chosen_limb_id && (chosen_limb_id in character.dna.species.allowed_limb_ids))
 		character.dna.species.mutant_bodyparts["limbs_id"] = chosen_limb_id
@@ -1334,6 +1539,7 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	character.give_genitals(TRUE) //character.update_genitals() is already called on genital.update_appearance()
 
 	character.update_size(get_size(character), old_size)
+	character.update_sprite_height()
 
 	//speech stuff
 	if(custom_tongue != "default")
@@ -1370,6 +1576,19 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 		character.update_body()
 		character.update_hair()
 
+/datum/preferences/proc/copy_appearance_to(mob/living/carbon/human/character, icon_updates = 1)
+	var/list/original_features = features
+	var/list/appearance_features = features.Copy()
+	appearance_features["body_size"] = RESIZE_DEFAULT_SIZE
+	features = appearance_features
+	copy_to(character, icon_updates, roundstart_checks = FALSE, initial_spawn = TRUE)
+	features = original_features
+
+	character.mob_weight = MOB_WEIGHT_NORMAL
+	character.update_weight(MOB_WEIGHT_NORMAL)
+	character.dna.features["body_size"] = RESIZE_DEFAULT_SIZE
+	character.update_size(RESIZE_DEFAULT_SIZE)
+
 /// Применяет к character сохранённые в префах модификации конечностей (протезы/ампутации).
 /// Сбрасывает все робо-конечности до плотских, регенерирует отсутствующие и затем
 /// накатывает modified_limbs из префов. Вызывается из copy_to() при initial_spawn,
@@ -1402,8 +1621,36 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 				new_limb.icon = file("icons/mob/augmentation/cosmetic_prosthetic/[prosthetic_type].dmi")
 			new_limb.replace_limb(character)
 		qdel(old_part)
+	apply_amputation_paralysis(character)
+
+/// Ампутация в редакторе даёт очки квирков, поэтому пришитая в раунде конечность
+/// не должна снова заработать. Вешаем несъёмный паралич (как у квирка "Парализованный"):
+/// трейт живёт на мобе и переживает пересадку или замену конечности.
+/datum/preferences/proc/apply_amputation_paralysis(mob/living/carbon/human/character)
+	var/static/list/paralysis_traits = list(
+		BODY_ZONE_L_ARM = TRAIT_PARALYSIS_L_ARM,
+		BODY_ZONE_R_ARM = TRAIT_PARALYSIS_R_ARM,
+		BODY_ZONE_L_LEG = TRAIT_PARALYSIS_L_LEG,
+		BODY_ZONE_R_LEG = TRAIT_PARALYSIS_R_LEG,
+	)
+	for(var/zone in paralysis_traits)
+		REMOVE_TRAIT(character, paralysis_traits[zone], "character_setup_amputation")
+	// Желе отращивает конечности и за ампутацию очков не получает — паралич ей не нужен.
+	if(!isjellyperson(character))
+		for(var/zone in modified_limbs)
+			if(modified_limbs[zone][1] != LOADOUT_LIMB_AMPUTATED)
+				continue
+			// Наге ноги в редакторе не ампутируют, поэтому и паралича на них быть не должно.
+			if(HAS_TRAIT(character, TRAIT_NAGA_ANATOMY) && (zone == BODY_ZONE_L_LEG || zone == BODY_ZONE_R_LEG))
+				continue
+			var/trait = paralysis_traits[zone]
+			if(!trait)
+				continue
+			ADD_TRAIT(character, trait, "character_setup_amputation")
+	character.update_disabled_bodyparts()
 
 /datum/preferences/proc/post_copy_to(mob/living/carbon/human/character)
+	apply_combat_implant_permits(character)
 	//if no legs, and not a paraplegic or a slime, give them a free wheelchair
 	if(modified_limbs[BODY_ZONE_L_LEG] == LOADOUT_LIMB_AMPUTATED && modified_limbs[BODY_ZONE_R_LEG] == LOADOUT_LIMB_AMPUTATED && !character.has_quirk(/datum/quirk/paraplegic) && !isjellyperson(character))
 		if(character.buckled)
@@ -1472,14 +1719,14 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 /datum/preferences/proc/find_gear_with_property(save_slot, property, value)
 	var/list/gear_list = loadout_data["SAVE_[save_slot]"]
 	for(var/loadout_gear in gear_list)
-		if(loadout_gear[property] == value)
+		if(islist(loadout_gear) && loadout_gear[property] == value)
 			return loadout_gear
 	return FALSE
 
 /datum/preferences/proc/has_loadout_gear(save_slot, gear_type)
 	var/list/gear_list = loadout_data["SAVE_[save_slot]"]
 	for(var/loadout_gear in gear_list)
-		if(loadout_gear[LOADOUT_ITEM] == gear_type)
+		if(islist(loadout_gear) && loadout_gear[LOADOUT_ITEM] == gear_type)
 			return loadout_gear
 	return FALSE
 
@@ -1552,18 +1799,23 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
  * здесь остаётся только проверка формата и длины.
  */
 /datum/preferences/proc/validate_headshot_link(user, usr_input)
-	var/static/link_regex = regex("^https?://.*\\.(jpg|png|jpeg|gif|webm|mp4)(\[?#].*)?$", "i")
-
 	if (length(usr_input) > HEADSHOT_LINK_MAX_LENGTH)
 		to_chat(user, span_warning("The link is too long! Max length: [HEADSHOT_LINK_MAX_LENGTH] characters!"))
 		return ACTION_HEADSHOT_LINK_NOOP
 
-	if(!findtext(usr_input, link_regex))
+	var/link = sanitize_headshot_link(usr_input)
+	if(!link)
 		to_chat(user, span_warning("The link must be a direct http(s):// image/video URL ending with .png, .jpg, .jpeg, .gif, .webm, or .mp4!"))
 		return ACTION_HEADSHOT_LINK_NOOP
+	return link
 
+/// Ссылка в том виде, в каком её сохраняет редактор, или null, если редактор бы её не принял.
+/proc/sanitize_headshot_link(link)
+	var/static/link_regex = regex("^https?://.*\\.(jpg|png|jpeg|gif|webm|mp4)(\[?#].*)?$", "i")
+	if(!istext(link) || length(link) > HEADSHOT_LINK_MAX_LENGTH || !findtext(link, link_regex))
+		return null
 	var/static/list/repl_chars = list("\n"="#","\t"="#","'"="","\""=""," "="")
-	return sanitize(usr_input, repl_chars)
+	return sanitize(link, repl_chars)
 
 /proc/headshot_preview_html(link, width = 140, height = 140)
 	if(!link)

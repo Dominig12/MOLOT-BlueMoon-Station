@@ -11172,7 +11172,6 @@
 /turf/open/floor/plasteel/cult,
 /area/awaymission)
 "rDF" = (
-/obj/effect/mob_spawn/swarmer,
 /turf/open/floor/mineral/plastitanium/red{
 	initial_gas_mix = "o2=14;n2=23;TEMP=300"
 	},
@@ -13130,8 +13129,8 @@
 /obj/item/storage/firstaid/regular,
 /obj/item/storage/firstaid/ancient,
 /obj/item/reagent_containers/blood/random,
-/obj/item/reagent_containers/blood/lizard,
-/obj/item/reagent_containers/blood/lizard,
+/obj/item/reagent_containers/blood/ABMinus,
+/obj/item/reagent_containers/blood/ABPlus,
 /obj/item/stack/sheet/cloth/ten,
 /turf/open/floor/plating/asteroid/basalt/lava_land_surface,
 /area/ruin/lavaland/unpowered/ash_walkers)

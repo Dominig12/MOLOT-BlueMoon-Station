@@ -29,18 +29,17 @@
 #define EXCITED_GROUP_BREAKDOWN_CYCLES				4		//number of FULL air controller ticks before an excited group breaks down (averages gas contents across turfs)
 #define EXCITED_GROUP_DISMANTLE_CYCLES				16		//number of FULL air controller ticks before an excited group dismantles and removes its turfs from active
 ///Stalled cycles before a grouped turf rests individually (leaves the active list but stays in
-///its group, see sleep_active_turf). Не ниже EXCITED_GROUP_BREAKDOWN_CYCLES: иначе тихая группа засыпает целиком в том же проходе, где ей положен брейкдаун, и tick_lifecycle() расформировывает её без усреднения.
-#define EXCITED_GROUP_INDIVIDUAL_REST_CYCLES		4
-///Во сколько раз парный шер должен превысить порог движения газа, чтобы сбросить тишину турфа и разбудить соседа. Ветер считается от исходного порога. Держать ниже 10 (SIGNIFICANT_SHARE_CONTENT_RATIO / MINIMUM_AIR_RATIO_TO_MOVE).
-#define ATMOS_WAKE_THRESHOLD_SCALE					5
+///its group, see sleep_active_turf). Держим выше EXCITED_GROUP_BREAKDOWN_CYCLES: тихая группа
+///должна усредниться до того, как её члены уйдут на одиночный отдых, иначе tick_lifecycle()
+///расформировывает её без усреднения.
+#define EXCITED_GROUP_INDIVIDUAL_REST_CYCLES		6
+///Во сколько раз парный шер должен превысить порог движения газа, чтобы сбросить тишину турфа и разбудить соседа. Ветер считается от исходного порога. Единица возвращает прежнюю скорость газа: любой значимый шер держит пару бодрой.
+#define ATMOS_WAKE_THRESHOLD_SCALE					1
 /// Maximum excited-group members processed between master-controller budget checks.
 /// Breakdown keeps its accumulator and write-back state across SSair resumes.
 #define EXCITED_GROUP_BREAKDOWN_SLICE				192
-/// Small groups are cheaper and safer to finish atomically. Resumable state is
-/// reserved for memberships large enough to threaten a server tick. Два среза:
-/// на старом пороге в 1024 группа из ~1000 турфов усреднялась одним куском на
-/// сотни миллисекунд - при станционном пожаре таких групп десятки.
-#define EXCITED_GROUP_RESUMABLE_THRESHOLD			(EXCITED_GROUP_BREAKDOWN_SLICE * 2)
+/// Группа меньше этого усредняется одним вызовом: четыре прохода брейкдауна по её членам укладываются в один срез.
+#define EXCITED_GROUP_RESUMABLE_THRESHOLD			(EXCITED_GROUP_BREAKDOWN_SLICE / 4)
 /// Excited-group size at which the zone equalizer engages even with the config
 /// flag off. Pure LINDA diffusion cannot finish a single differential this
 /// large in bounded time: the giant-hall bench (120x100 hall, 16:1 pressure

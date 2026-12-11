@@ -595,7 +595,7 @@
 
 /obj/item/circuitboard/machine/vendor
 	name = "Custom Vendor (Machine Board)"
-	desc = "You can turn the \"brand selection\" dial using a screwdriver."
+	desc = "Отвёрткой выбирается марка автомата. Собранный кастомный автомат бесплатно привязывается к первому, кто проведёт по нему ID-картой с личным счётом. Платная аренда только у прилавков, стоящих на станции с начала смены."
 	custom_premium_price = PAYCHECK_ASSISTANT * 1.5
 	build_path = /obj/machinery/vending/custom
 	req_components = list(/obj/item/vending_refill/custom = 1)
@@ -702,7 +702,7 @@
 		/obj/item/vending_refill/wardrobe/syndie_wardrobe/civil = 1)
 
 /obj/item/circuitboard/machine/bountypad
-	name = "Civilian Bounty Pad (Machine Board)"
+	name = "Contract Pad (Machine Board)"
 	icon_state = "generic"
 	build_path = /obj/machinery/piratepad/civilian
 	req_components = list(
@@ -917,10 +917,10 @@
 		/obj/item/reagent_containers/glass/beaker = 2,
 		/obj/item/stack/sheet/glass = 1)
 
-/obj/item/circuitboard/machine/ipc_constructor
+/obj/item/circuitboard/machine/synth_constructor
 	name = "Synthetic Constructor (Machine Board)"
 	icon_state = "medical"
-	build_path = /obj/machinery/ipc_constructor
+	build_path = /obj/machinery/synth_constructor
 	req_components = list(
 		/obj/item/stock_parts/matter_bin = 5,
 		/obj/item/stock_parts/capacitor = 2,
@@ -1290,12 +1290,26 @@
 	build_path = /obj/machinery/deepfryer
 	req_components = list(/obj/item/stock_parts/micro_laser = 1)
 	needs_anchored = FALSE
-// /obj/item/circuitboard/machine/griddle
-// 	name = "circuit board (Griddle)"
-// 	icon_state = "service"
-// 	build_path = /obj/machinery/griddle
-// 	req_components = list(/obj/item/stock_parts/micro_laser = 1)
-// 	needs_anchored = FALSE
+
+/obj/item/circuitboard/machine/griddle
+	name = "Griddle (Machine Board)"
+	icon_state = "service"
+	build_path = /obj/machinery/griddle
+	req_components = list(/obj/item/stock_parts/micro_laser = 1)
+
+/obj/item/circuitboard/machine/oven
+	name = "Oven (Machine Board)"
+	icon_state = "service"
+	build_path = /obj/machinery/oven
+	req_components = list(
+		/obj/item/stock_parts/micro_laser = 1,
+		/obj/item/stock_parts/matter_bin = 1,
+		/obj/item/stack/sheet/glass = 1,
+	)
+
+/obj/item/circuitboard/machine/oven/range
+	name = "Cooking Range (Machine Board)"
+	build_path = /obj/machinery/oven/range
 
 /obj/item/circuitboard/machine/dish_drive
 	name = "Dish Drive (Machine Board)"

@@ -52,7 +52,7 @@
 	//Видимую валидную цель не пересравниваем с альтернативами каждый план -
 	//только по refresh-каденсу. Фрустрация или подтверждённая очередь из
 	//мобов форсирует сравнение немедленно.
-	if(current_target_eligible && !current_target_congested && !(controller.blackboard[BB_AI_FRUSTRATION] || 0) && world.time < (controller.blackboard[BB_AI_TARGET_REFRESH_AT] || 0))
+	if(current_target_eligible && !current_target_congested && !(controller.blackboard[BB_AI_FRUSTRATION] || 0) && world.time < (controller.blackboard[BB_AI_TARGET_REFRESH_AT] || 0) && !ai_target_being_rescued(current_target) && !controller.target_needs_rescore(current_target))
 		remember_target_position(controller, current_target)
 		return AI_BEHAVIOR_DELAY | AI_BEHAVIOR_FAILED
 	var/current_target_valid = current_target_eligible //видимость уже подтверждена выше
@@ -86,7 +86,7 @@
 	//гейтнут этим флагом; обычные hostile используют только spatial grid.
 	var/datum/ai_pack_scan/pack_scan = ai_pack_scan_for(hostile_mob, targeting_strategy)
 	if(istype(hostile_mob) && hostile_mob.search_objects && length(hostile_mob.wanted_objects))
-		potential_targets |= find_wanted_objects(hostile_mob, target_scan_range, pack_scan)
+		potential_targets |= find_wanted_objects(hostile_mob, target_scan_range, pack_scan, !targeting_strategy.ignores_sight(hostile_mob))
 
 	//враждебные машины: сразу только текущий z-бакет вместо глобального скана
 	var/turf/perception_turf = get_turf(perception)
@@ -211,7 +211,9 @@
 	if(targeting_strategy.ignores_sight(living_mob))
 		return scorer.select(controller, candidates, current_target)
 
-	var/atom/leader = scorer.select(controller, candidates, current_target)
+	//флаги опасности одни на весь проход: ранжирование за скрытым лидером их не пересобирает
+	var/list/threat_flags = length(candidates) > 1 ? scorer.collect_threat_flags(controller, candidates, current_target) : null
+	var/atom/leader = scorer.select(controller, candidates, current_target, threat_flags)
 	if(!leader)
 		return null
 	if(leader == current_target && current_target_valid)
@@ -219,7 +221,7 @@
 	if(candidate_is_visible(perception, living_mob, leader, targeting_strategy, aggro_range))
 		return leader
 
-	for(var/atom/candidate as anything in scorer.rank(controller, candidates, current_target))
+	for(var/atom/candidate as anything in scorer.rank(controller, candidates, current_target, threat_flags))
 		if(candidate == leader)
 			continue //лидер уже проверен и скрыт
 		if(candidate == current_target && current_target_valid)
@@ -287,6 +289,9 @@
 	var/hunter_ref = pack_scan ? REF(living_mob) : null
 	for(var/atom/candidate as anything in candidates)
 		AI_METRIC_INC(candidates_examined)
+		//в орде почти весь пул - союзники, уже отвергнутые сородичем: отсекаются первой проверкой
+		if(AI_CROWD_SAVINGS && pack_rejected && pack_rejected[candidate] && candidate != validated_target)
+			continue
 		if(candidate == impervious_target || QDELETED(candidate))
 			continue
 		if(candidate == validated_target)
@@ -299,7 +304,7 @@
 		var/turf/candidate_turf = get_turf(candidate)
 		if(!candidate_turf || candidate_turf.z != perception_turf.z)
 			continue
-		if(pack_rejected && pack_rejected[candidate])
+		if(!AI_CROWD_SAVINGS && pack_rejected && pack_rejected[candidate])
 			continue
 		if(!targeting_strategy.can_attack(living_mob, candidate, aggro_range))
 			pack_scan?.note_rejection(candidate, hunter_ref)
@@ -308,12 +313,14 @@
 
 ///Объекты wanted_objects в обзоре. Сородич, только что смотревший почти с той же точки на ту же
 ///дальность, отдаёт свой результат: oview на 25-30 клеток - самая дорогая часть скана.
-/datum/ai_behavior/find_potential_targets/proc/find_wanted_objects(mob/living/simple_animal/hostile/hostile_mob, scan_range, datum/ai_pack_scan/pack_scan)
+///take_shared = FALSE, когда LOS кандидата потом не проверяется: чужой обзор видит вещи за нашей стеной.
+/datum/ai_behavior/find_potential_targets/proc/find_wanted_objects(mob/living/simple_animal/hostile/hostile_mob, scan_range, datum/ai_pack_scan/pack_scan, take_shared = TRUE)
 	var/turf/origin = get_turf(hostile_mob.targets_from)
-	if(origin && pack_scan)
+	if(origin && pack_scan && take_shared)
 		var/list/shared = pack_scan.shared_objects(origin, scan_range)
 		if(shared)
 			return shared
+	AI_METRIC_INC(object_scans)
 	. = typecache_filter_list(oview(scan_range, hostile_mob.targets_from), hostile_mob.wanted_objects)
 	if(origin && pack_scan)
 		pack_scan.store_objects(origin, scan_range, .)

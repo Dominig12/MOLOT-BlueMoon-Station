@@ -22,6 +22,7 @@ interface BackgroundData {
   medicalRecords: string;
   headshots: (string | null)[];
   nakedHeadshots: (string | null)[];
+  autoBorgHeadshot: boolean;
   headshotMaxLen: number;
   assPhoto: string;
   flavorMaxLen: number;
@@ -34,8 +35,7 @@ interface BackgroundContext {
 }
 
 const FORMAT_HINT =
-  'Поддерживается форматирование: *курсив* !жирный! -=цвет=-, '
-  + '## заголовок, ((скобки)), [спойлер]';
+  '*курсив*, !жирный!, -=ff0000 цвет =-, ## заголовок, ((мелкий текст))';
 
 const PORTRAIT_HEADSHOT_TOOLTIP =
   'Хедшот для отображения миниатюрой 128х128p, при осмотре персонажа '
@@ -180,7 +180,6 @@ export const BackgroundTab = () => {
           />
           <TextAreaRow
             label="Эмоут смерти"
-            tooltip={FORMAT_HINT}
             value={background.deathgasp}
             action="set_deathgasp"
             maxLength={background.deathgaspMaxLen || 1024}
@@ -213,6 +212,15 @@ export const BackgroundTab = () => {
 
       <Stack.Item grow basis={0}>
         <Section fill scrollable title="Фотографии">
+          <Button.Checkbox
+            checked={!!background.autoBorgHeadshot}
+            onClick={() => act('toggle_auto_borg_headshot')}
+          >
+            Автопортрет борга
+          </Button.Checkbox>
+          <Box color="label" mb={1}>
+            При включённой настройке в профиле показывается только спрайт борга. Обычные хедшоты показываются, когда настройка отключена.
+          </Box>
           <HeadshotGrid
             title="Фотографии"
             listKind="regular"

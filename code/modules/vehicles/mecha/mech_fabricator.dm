@@ -449,6 +449,7 @@
 	var/obj/item/I = new D.build_path(src)
 	// I.material_flags |= MATERIAL_NO_EFFECTS //Find a better way to do this.
 	I.set_custom_materials(build_materials)
+	econ_mark_station_made(I, D.materials)
 
 	being_built = null
 
@@ -605,7 +606,8 @@
 
 /obj/machinery/mecha_part_fabricator/ui_assets(mob/user)
 	return list(
-		get_asset_datum(/datum/asset/spritesheet_batched/sheetmaterials)
+		get_asset_datum(/datum/asset/spritesheet_batched/research_designs),
+		get_asset_datum(/datum/asset/spritesheet_batched/sheetmaterials),
 	)
 
 /obj/machinery/mecha_part_fabricator/ui_interact(mob/user, datum/tgui/ui)
@@ -650,6 +652,8 @@
 
 	data["partSets"] = final_sets
 	data["buildableParts"] = buildable_parts
+	var/datum/asset/spritesheet_batched/research_designs/design_sheet = get_asset_datum(/datum/asset/spritesheet_batched/research_designs)
+	data["design_sizes"] = design_sheet.oversized_icon_classes()
 
 	return data
 

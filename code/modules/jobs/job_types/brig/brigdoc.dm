@@ -20,6 +20,9 @@
 		"Combat Medic",
 		"Field Medic",
 		"Fucking Slave",
+		"Paw-Licking Brig Physician",
+		"Paw-Slut Brig Physician",
+		"Paw Slave Brig Physician",
 		"SAARE Corpsman",
 		"Safeguard Physician",
 		"Security Corpsman",
@@ -37,8 +40,8 @@
 	outfit = /datum/outfit/job/brigdoc
 	plasma_outfit = /datum/outfit/plasmaman/brigdoc
 
-	access = list(ACCESS_SECURITY, ACCESS_SEC_DOORS, ACCESS_BRIG, ACCESS_COURT, ACCESS_MAINT_TUNNELS, ACCESS_MORGUE, ACCESS_MEDICAL, ACCESS_SURGERY, ACCESS_WEAPONS, ACCESS_ENTER_GENPOP, ACCESS_LEAVE_GENPOP, ACCESS_FORENSICS_LOCKERS, ACCESS_MINERAL_STOREROOM, ACCESS_BRIGDOC, ACCESS_PRODUCTION_MEDICAL, ACCESS_PRODUCTION_SECURITY)
-	minimal_access = list(ACCESS_SECURITY, ACCESS_SEC_DOORS, ACCESS_BRIG, ACCESS_COURT, ACCESS_MAINT_TUNNELS, ACCESS_MORGUE, ACCESS_MEDICAL, ACCESS_SURGERY, ACCESS_WEAPONS, ACCESS_ENTER_GENPOP, ACCESS_LEAVE_GENPOP, ACCESS_FORENSICS_LOCKERS, ACCESS_MINERAL_STOREROOM, ACCESS_BRIGDOC, ACCESS_PRODUCTION_MEDICAL, ACCESS_PRODUCTION_SECURITY)
+	access = list(ACCESS_SECURITY, ACCESS_SEC_DOORS, ACCESS_BRIG, ACCESS_COURT, ACCESS_MAINT_TUNNELS, ACCESS_MORGUE, ACCESS_MEDICAL, ACCESS_SURGERY, ACCESS_WEAPONS, ACCESS_ENTER_GENPOP, ACCESS_LEAVE_GENPOP, ACCESS_FORENSICS_LOCKERS, ACCESS_MINERAL_STOREROOM, ACCESS_BRIGDOC, ACCESS_PRODUCTION_MEDICAL)
+	minimal_access = list(ACCESS_SECURITY, ACCESS_SEC_DOORS, ACCESS_BRIG, ACCESS_COURT, ACCESS_MAINT_TUNNELS, ACCESS_MORGUE, ACCESS_MEDICAL, ACCESS_SURGERY, ACCESS_WEAPONS, ACCESS_ENTER_GENPOP, ACCESS_LEAVE_GENPOP, ACCESS_FORENSICS_LOCKERS, ACCESS_MINERAL_STOREROOM, ACCESS_BRIGDOC, ACCESS_PRODUCTION_MEDICAL)
 	paycheck = PAYCHECK_MEDIUM
 	paycheck_department = ACCOUNT_SEC
 	bounty_types = CIV_JOB_MED
@@ -59,14 +62,13 @@
 	gloves = /obj/item/clothing/gloves/color/latex
 	glasses = /obj/item/clothing/glasses/hud/health/sunglasses
 	suit = /obj/item/clothing/suit/armor/brigdoc
+	suit_store = /obj/item/gun/microfusion/mcr01/disabler
 	shoes = /obj/item/clothing/shoes/jackboots
 	backpack_contents = list(
 		/obj/item/storage/hypospraykit/regular,
 		/obj/item/storage/firstaid/regular,
 		/obj/item/sensor_device_security,
 		/obj/item/melee/classic_baton/telescopic,
-		///obj/item/choice_beacon/copgun - меняю на дизейблер смг
-		/obj/item/gun/energy/disabler/smg
 		)
 
 	backpack = /obj/item/storage/backpack/security
@@ -90,6 +92,7 @@
 	gloves = /obj/item/clothing/gloves/color/latex/nitrile/hsc
 	glasses = /obj/item/clothing/glasses/hud/health/sunglasses
 	suit = /obj/item/clothing/suit/armor/brigdoc
+	suit_store = null
 	shoes = /obj/item/clothing/shoes/jackboots/tall_default
 	l_pocket = /obj/item/reagent_containers/spray/pepper
 	r_pocket = /obj/item/assembly/flash/handheld

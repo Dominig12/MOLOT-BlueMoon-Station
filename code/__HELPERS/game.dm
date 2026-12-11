@@ -427,14 +427,6 @@
 		var/mob/M = k
 		SEND_SIGNAL(M, COMSIG_MOB_FOV_VIEWER, center, depth, .)
 
-/proc/get_mobs_in_radio_ranges(list/obj/item/radio/radios)
-	. = list()
-	// Returns a list of mobs who can hear any of the radios given in @radios
-	for(var/obj/item/radio/R in radios)
-		if(R)
-			. |= get_hearers_in_view(R.canhear_range, R)
-
-
 #define SIGNV(X) ((X<0)?-1:1)
 
 /proc/inLineOfSight(X1,Y1,X2,Y2,Z=1,PX1=16.5,PY1=16.5,PX2=16.5,PY2=16.5)
@@ -536,18 +528,27 @@
 	O.screen_loc = screen_loc
 	return O
 
-/// Removes an image from a client's `.images`. Useful as a callback.
-/proc/remove_image_from_client(image/image, client/remove_from)
+/// Removes an image from a client's `.images`. Useful as a callback: pass WEAKREF(client), a client in timer arguments outlives its logout.
+/proc/remove_image_from_client(image/image, datum/weakref/client_ref)
+	var/client/remove_from = isweakref(client_ref) ? client_ref.resolve() : client_ref
 	remove_from?.images -= image
 
-/proc/remove_images_from_clients(image/I, list/show_to)
-	for(var/client/C in show_to)
-		C.images -= I
+/proc/remove_images_from_clients(image/I, list/client_refs)
+	for(var/datum/weakref/client_ref as anything in client_refs)
+		var/client/C = client_ref.resolve()
+		C?.images -= I
 
 /proc/flick_overlay(image/I, list/show_to, duration)
-	for(var/client/C in show_to)
+	// Таймер держит только weakref: пузырь речи висит 3 с у всех слышавших, и клиента, ушедшего в это окно, BYOND искал бы обходом мира.
+	var/list/client_refs = list()
+	// Мобы в списке - ошибка вызывателя (мех раньше слал слышащих вперемешку с клиентами): пропускаем, а не рантайм на каждую реплику.
+	for(var/viewer in show_to)
+		if(!istype(viewer, /client) && !istype(viewer, /datum/client_interface))
+			continue
+		var/client/C = viewer
 		C.images += I
-	addtimer(CALLBACK(GLOBAL_PROC, GLOBAL_PROC_REF(remove_images_from_clients), I, show_to), duration, TIMER_CLIENT_TIME)
+		client_refs += WEAKREF(C)
+	addtimer(CALLBACK(GLOBAL_PROC, GLOBAL_PROC_REF(remove_images_from_clients), I, client_refs), duration, TIMER_CLIENT_TIME)
 
 /proc/flick_overlay_view_global(image/I, atom/target, duration) //wrapper for the above, flicks to everyone who can see the target atom
 	var/list/viewing = list()
@@ -639,7 +640,7 @@
 		else
 			candidates -= M
 
-/proc/pollGhostCandidates(Question, jobbanType, datum/game_mode/gametypeCheck, be_special_flag = 0, poll_time = 30 SECONDS, ignore_category = null, flashwindow = TRUE, minimum_required = 1, priority_check, poll_header = null, poll_alert_pic = null)
+/proc/pollGhostCandidates(Question, jobbanType, datum/game_mode/gametypeCheck, be_special_flag = 0, poll_time = 30 SECONDS, ignore_category = null, flashwindow = TRUE, minimum_required = 1, priority_check, poll_header = null, poll_alert_pic = null, additional_jobban = null)
 	if(!isnum(poll_time) || poll_time <= 0)
 		stack_trace("pollGhostCandidates: invalid poll_time ([poll_time]) — check call site argument order; using 30 SECONDS.")
 		poll_time = 30 SECONDS
@@ -648,7 +649,7 @@
 		priority_check = GLOB.master_mode != ROUNDTYPE_EXTENDED
 	if(priority_check)
 		var/list/priority_candidates = get_all_ghost_role_eligible(priority_only = TRUE)
-		. = pollCandidates(Question, jobbanType, gametypeCheck, be_special_flag, poll_time, ignore_category, flashwindow, priority_candidates, poll_header, poll_alert_pic)
+		. = pollCandidates(Question, jobbanType, gametypeCheck, be_special_flag, poll_time, ignore_category, flashwindow, priority_candidates, poll_header, poll_alert_pic, additional_jobban)
 		var/result_len = LAZYLEN(.)
 		if(result_len >= minimum_required)
 			return .
@@ -657,7 +658,7 @@
 
 		var/const/min_low_pool_time = 6 SECONDS
 		var/low_pool_time = poll_time <= min_low_pool_time ? poll_time : max(min_low_pool_time, round(poll_time/2))
-		var/list/low_priority_candidates = pollCandidates(Question, jobbanType, gametypeCheck, be_special_flag, low_pool_time, ignore_category, flashwindow, candidates, poll_header, poll_alert_pic)
+		var/list/low_priority_candidates = pollCandidates(Question, jobbanType, gametypeCheck, be_special_flag, low_pool_time, ignore_category, flashwindow, candidates, poll_header, poll_alert_pic, additional_jobban)
 		if(!result_len)
 			return low_priority_candidates
 
@@ -668,9 +669,9 @@
 
 	else
 		candidates = get_all_ghost_role_eligible(priority_only = FALSE)
-		return pollCandidates(Question, jobbanType, gametypeCheck, be_special_flag, poll_time, ignore_category, flashwindow, candidates, poll_header, poll_alert_pic)
+		return pollCandidates(Question, jobbanType, gametypeCheck, be_special_flag, poll_time, ignore_category, flashwindow, candidates, poll_header, poll_alert_pic, additional_jobban)
 
-/proc/pollCandidates(Question, jobbanType, datum/game_mode/gametypeCheck, be_special_flag = 0, poll_time = 300, ignore_category = null, flashwindow = TRUE, list/group = null, poll_header = null, poll_alert_pic = null)
+/proc/pollCandidates(Question, jobbanType, datum/game_mode/gametypeCheck, be_special_flag = 0, poll_time = 300, ignore_category = null, flashwindow = TRUE, list/group = null, poll_header = null, poll_alert_pic = null, additional_jobban = null)
 	var/list/result = list()
 	if(!LAZYLEN(group))
 		return result
@@ -690,6 +691,8 @@
 		if(jobbanType)
 			if(jobban_isbanned(M, jobbanType) || QDELETED(M) || jobban_isbanned(M, ROLE_INTEQ) || QDELETED(M))
 				continue
+		if(additional_jobban && (jobban_isbanned(M, additional_jobban) || QDELETED(M)))
+			continue
 
 		candidates += M
 	if(!LAZYLEN(candidates))
@@ -707,6 +710,11 @@
 		null,
 	)
 	listclearnulls(result)
+	if(additional_jobban && length(result))
+		// A ban may have been applied while the poll was open.
+		for(var/mob/candidate as anything in result.Copy())
+			if(jobban_isbanned(candidate, additional_jobban) || QDELETED(candidate))
+				result -= candidate
 	return result
 
 /proc/pollCandidatesForMob(Question, jobbanType, datum/game_mode/gametypeCheck, be_special_flag = 0, poll_time = 300, mob/M, ignore_category = null, flashwindow = TRUE, minimum_required = 1, priority_check)

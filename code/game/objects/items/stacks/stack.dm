@@ -190,16 +190,21 @@
  *
  * Arguments:
  * * recipe_to_iterate - The list of recipes we are using to build recipes
+ * * preview_assets - The set of preview assets to send to the client
  */
-/obj/item/stack/proc/recursively_build_recipes(list/recipe_to_iterate)
+/obj/item/stack/proc/recursively_build_recipes(list/recipe_to_iterate, list/preview_assets)
 	var/list/L = list()
 	for(var/recipe in recipe_to_iterate)
 		if(istype(recipe, /datum/stack_recipe_list))
 			var/datum/stack_recipe_list/R = recipe
-			L["[R.title]"] = recursively_build_recipes(R.recipes)
+			// Ключ по ref, а не по title: одноимённые категории и рецепты больше не перезаписывают друг друга.
+			L["\ref[R]"] = list(
+				"title" = R.title,
+				"recipes" = recursively_build_recipes(R.recipes, preview_assets),
+			)
 		if(istype(recipe, /datum/stack_recipe))
 			var/datum/stack_recipe/R = recipe
-			L["[R.title]"] = build_recipe(R)
+			L["\ref[R]"] = build_recipe(R, preview_assets)
 	return L
 
 /**
@@ -207,13 +212,19 @@
  *
  * Arguments:
  * * R - The stack recipe we are using to get a list of properties
+ * * preview_assets - The set of preview assets to send to the client
  */
-/obj/item/stack/proc/build_recipe(datum/stack_recipe/R)
+/obj/item/stack/proc/build_recipe(datum/stack_recipe/R, list/preview_assets)
+	var/preview_asset = R.get_preview_asset()
+	if(preview_asset)
+		preview_assets[preview_asset] = SSassets.cache[preview_asset]
 	return list(
+		"title" = R.title,
 		"res_amount" = R.res_amount,
 		"max_res_amount" = R.max_res_amount,
 		"req_amount" = R.req_amount,
 		"ref" = "\ref[R]",
+		"preview" = preview_asset ? SSassets.transport.get_asset_url(preview_asset) : null,
 	)
 
 /**
@@ -235,17 +246,10 @@
 
 // BLUEMOON ADD START Не открыть список рецептов, если он пуст
 /obj/item/stack/ui_status(mob/user)
-	var/static/list/recipes_list_cache = list()
-
-	var/list/current_recipes_list = recipes_list_cache[type]
-	if(!current_recipes_list)
-		current_recipes_list = recursively_build_recipes(recipes)
-		recipes_list_cache[type] = current_recipes_list
-
-	if(!current_recipes_list.len)
-		return UI_CLOSE
-
-	return ..()
+	for(var/recipe in recipes)
+		if(istype(recipe, /datum/stack_recipe) || istype(recipe, /datum/stack_recipe_list))
+			return ..()
+	return UI_CLOSE
 
 // BLUEMOON ADD END
 
@@ -264,8 +268,11 @@
 	return data
 
 /obj/item/stack/ui_static_data(mob/user)
-	var/list/data = list()
-	data["recipes"] = recursively_build_recipes(recipes)
+	var/list/preview_assets = list()
+	var/list/data = list("recipes" = recursively_build_recipes(recipes, preview_assets))
+	var/client/client = user?.client
+	if(client && length(preview_assets) && SSassets.transport.send_assets(client, preview_assets))
+		client?.browse_queue_flush()
 	return data
 
 /obj/item/stack/ui_act(action, params)
@@ -301,7 +308,7 @@
 
 			var/obj/O
 			if(R.max_res_amount > 1) //Is it a stack?
-				O = new R.result_type(usr.drop_location(), R.res_amount * multiplier)
+				O = new R.result_type(usr.drop_location(), R.res_amount * multiplier, FALSE)
 			else if(ispath(R.result_type, /turf))
 				var/turf/T = usr.drop_location()
 				if(!isturf(T))
@@ -319,6 +326,20 @@
 					crafted_stack.set_mats_per_unit(mats_per_unit, R.req_amount / R.res_amount)
 				else
 					O.set_custom_materials(mats_per_unit, R.req_amount / R.res_amount)
+			if(isstack(O))
+				var/obj/item/stack/crafted_stack = O
+				if(econ_imported)
+					crafted_stack.econ_imported = TRUE
+				for(var/obj/item/stack/neighbour in crafted_stack.loc)
+					if(QDELETED(crafted_stack))
+						break
+					if(neighbour != crafted_stack && crafted_stack.can_merge(neighbour))
+						crafted_stack.merge(neighbour)
+			else if(O)
+				var/list/used_materials = list()
+				for(var/material in mats_per_unit)
+					used_materials[material] = mats_per_unit[material] * R.req_amount * multiplier
+				econ_mark_station_made(O, used_materials, econ_imported)
 
 			if(istype(O, /obj/structure/windoor_assembly))
 				var/obj/structure/windoor_assembly/W = O
@@ -488,6 +509,9 @@
 	if(pulledby)
 		pulledby.start_pulling(S)
 	S.copy_evidences(src)
+	if(econ_imported)
+		S.econ_imported = TRUE
+	econ_merge_stack_cap(src, S, transfer)
 	use(transfer, TRUE)
 	S.add(transfer)
 	return transfer
@@ -588,12 +612,19 @@
  * - amount: The number of units to split from this stack.
  */
 /obj/item/stack/proc/split_stack(mob/user, amount)
+	if(amount > get_amount())
+		return null
+	var/list/split_cap = econ_take_stack_cap(src, amount)
 	if(!use(amount, TRUE, FALSE))
 		return null
 	var/obj/item/stack/F = new type(user? user : drop_location(), amount, FALSE)
 	. = F
 	F.set_mats_per_unit(mats_per_unit, 1) // Required for greyscale sheets and tiles.
 	F.copy_evidences(src)
+	if(econ_imported)
+		F.econ_imported = TRUE
+	F.econ_vended = econ_vended
+	F.econ_print_cap = split_cap
 	if(user)
 		if(!user.put_in_hands(F, merge_stacks = FALSE))
 			F.forceMove(user.drop_location())

@@ -1,6 +1,9 @@
 
 
 /mob/living/carbon/apply_damage(damage, damagetype = BRUTE, def_zone = null, blocked = FALSE, forced = FALSE, spread_damage = FALSE, wound_bonus = 0, bare_wound_bonus = 0, sharpness = SHARP_NONE)
+	if(xen_aegis > 0 && !forced)
+		balloon_alert_to_viewers("ineffective!")
+		return FALSE
 	SEND_SIGNAL(src, COMSIG_MOB_APPLY_DAMAGE, damage, damagetype, def_zone)
 	var/hit_percent = (100-blocked)/100
 	if(!forced && hit_percent <= 0)
@@ -38,6 +41,10 @@
 		if(CLONE)
 			adjustCloneLoss(damage_amount, forced = forced)
 		if(STAMINA)
+			// Трейт должен блокировать любой положительный стамина-урон, в том числе
+			// идущий напрямую в конечность в обход adjustStaminaLoss().
+			if(!forced && damage_amount > 0 && HAS_TRAIT(src, TRAIT_NO_STAMINA_DAMAGE))
+				return FALSE
 			if(BP)
 				if(damage > 0 ? BP.receive_damage(0, 0, damage_amount) : BP.heal_damage(0, 0, abs(damage_amount), FALSE, FALSE))
 					update_damage_overlays()

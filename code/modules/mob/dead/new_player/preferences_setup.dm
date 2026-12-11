@@ -1,7 +1,7 @@
 #define PREVIEW_RENDER_DEFER_TRAIT "preview_render_defer"
 
 	//The mob should have a gender you want before running this proc. Will run fine without H
-/datum/preferences/proc/random_character(gender_override)
+/datum/preferences/proc/random_character(gender_override, preserve_height = TRUE)
 	if(gender_override)
 		gender = gender_override
 	else
@@ -24,7 +24,10 @@
 	if(!pref_species)
 		var/rando_race = pick(GLOB.roundstart_races)
 		pref_species = new rando_race()
-	features = random_features(pref_species?.id, gender)
+	var/list/randomized_features = random_features(pref_species?.id, gender)
+	if(preserve_height)
+		randomized_features["character_height"] = sanitize_inlist(features?["character_height"], GLOB.character_height_presets, CHARACTER_HEIGHT_AVERAGE)
+	features = randomized_features
 	bark_id = pick(GLOB.bark_random_list)
 	bark_pitch = BARK_PITCH_RAND(gender)
 	bark_variance = BARK_VARIANCE_RAND
@@ -75,6 +78,10 @@
 		for(var/obj/item/organ/genital/genital in mannequin.internal_organs)
 			if(CHECK_BITFIELD(genital.genital_flags, GENITAL_CAN_AROUSE))
 				genital.aroused_state = aroused_preview
+				if(istype(genital, /obj/item/organ/genital/penis))
+					var/obj/item/organ/genital/penis/penis = genital
+					if(penis.dynamic_size)
+						penis.apply_dynamic_size()
 				genital.update_appearance()
 
 		REMOVE_TRAIT(mannequin, TRAIT_HUMAN_NO_RENDER, PREVIEW_RENDER_DEFER_TRAIT)

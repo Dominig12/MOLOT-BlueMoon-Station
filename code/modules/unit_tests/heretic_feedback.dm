@@ -1,5 +1,6 @@
 /// Индикатор появляется после выбора любого пути и берёт данные из его реального запаса.
 /datum/unit_test/heretic_resource_hud_paths/Run()
+	var/list/grasp_owner_by_sound = list()
 	for(var/path_id in GLOB.heretic_paths)
 		var/datum/antagonist/heretic/heretic = allocate_heretic()
 		var/mob/living/body = heretic.owner.current
@@ -20,8 +21,12 @@
 		TEST_ASSERT_EQUAL(indicator.icon_state, "sigil_[lowertext(path_id)]", "HUD показывает знак выбранного пути.")
 		TEST_ASSERT(knowledge.grasp_visual && knowledge.grasp_sound, "Каждому пути нужны собственные визуал и звук хватки.")
 		var/datum/sound_effect/grasp_set = istext(knowledge.grasp_sound) ? GLOB.sfx_datum_by_key[knowledge.grasp_sound] : null
+		if(istext(knowledge.grasp_sound))
+			TEST_ASSERT(grasp_set, "Набор звуков хватки пути [path_id] ([knowledge.grasp_sound]) не зарегистрирован.")
 		for(var/sound_file in grasp_set ? grasp_set.file_paths : list(knowledge.grasp_sound))
-			TEST_ASSERT(findtext("[sound_file]", "modular_bluemoon/sound/heretic/") == 1, "Хватка пути [path_id] звучит своим звуком, а не [sound_file].")
+			var/sound_key = "[sound_file]"
+			TEST_ASSERT(!grasp_owner_by_sound[sound_key], "Хватка пути [path_id] звучит своим звуком, а не звуком пути [grasp_owner_by_sound[sound_key]] ([sound_key]).")
+			grasp_owner_by_sound[sound_key] = path_id
 		qdel(heretic)
 		TEST_ASSERT_NULL(body.alerts["heretic_path_resource"], "Удалённая роль не оставляет индикатор.")
 
@@ -254,6 +259,10 @@
 		PATH_WAX = list("heretic_wax"),
 		PATH_SPIRIT = list("heretic_spirit"),
 		PATH_DANCE = list("heretic_dance"),
+		PATH_DUSK = list("heretic_dusk"),
+		PATH_HAMMER = list("heretic_hammer"),
+		PATH_PLAGUE = list("heretic_plague"),
+		PATH_LEAD = list("heretic_lead"),
 	)
 	var/list/states_by_icon = list()
 	var/list/seen = list()
@@ -296,7 +305,7 @@
 		PATH_BLADE = list(/atom/movable/screen/alert/status_effect/heretic_parry, /atom/movable/screen/alert/status_effect/heretic_blade_oath, /atom/movable/screen/alert/status_effect/heretic_blade_brand, /atom/movable/screen/alert/status_effect/heretic_blade_throat, /atom/movable/screen/alert/status_effect/heretic_blade_opening, /atom/movable/screen/alert/status_effect/heretic_blade_dance),
 		PATH_MOON = list(/atom/movable/screen/alert/status_effect/heretic_lunatic, /atom/movable/screen/alert/status_effect/heretic_moon_daze, /atom/movable/screen/alert/status_effect/heretic_moon_sleepwalk, /atom/movable/screen/alert/heretic_moon_door, /atom/movable/screen/alert/status_effect/heretic_moon_parade),
 		PATH_ECHO = list(/atom/movable/screen/alert/status_effect/heretic_echo_ringing, /atom/movable/screen/alert/status_effect/heretic_echo_dissonance, /atom/movable/screen/alert/status_effect/heretic_echo_lullaby, /atom/movable/screen/alert/status_effect/heretic_echo_hush),
-		PATH_BLOOD = list(/atom/movable/screen/alert/status_effect/heretic_blood_clot, /atom/movable/screen/alert/status_effect/heretic_blood_slip, /atom/movable/screen/alert/status_effect/heretic_blood_exsanguinated, /atom/movable/screen/alert/status_effect/heretic_blood_drain, /atom/movable/screen/alert/status_effect/heretic_blood_trail, /atom/movable/screen/alert/status_effect/heretic_blood_seal, /atom/movable/screen/alert/status_effect/heretic_blood_tether),
+		PATH_BLOOD = list(/atom/movable/screen/alert/status_effect/heretic_blood_clot, /atom/movable/screen/alert/status_effect/heretic_blood_slip, /atom/movable/screen/alert/status_effect/heretic_blood_exsanguinated, /atom/movable/screen/alert/status_effect/heretic_blood_drain, /atom/movable/screen/alert/status_effect/heretic_blood_trail, /atom/movable/screen/alert/status_effect/heretic_blood_seal, /atom/movable/screen/alert/status_effect/heretic_blood_seal/mark, /atom/movable/screen/alert/status_effect/heretic_blood_tether),
 		PATH_SPIRIT = list(/atom/movable/screen/alert/status_effect/heretic_spirit_hold, /atom/movable/screen/alert/status_effect/heretic_spirit_incorporeal, /atom/movable/screen/alert/status_effect/heretic_spirit),
 		PATH_WAX = list(/atom/movable/screen/alert/status_effect/heretic_wax_seal, /atom/movable/screen/alert/status_effect/heretic_wax_clinging, /atom/movable/screen/alert/status_effect/heretic_wax_effigy, /atom/movable/screen/alert/status_effect/heretic_wax_melting, /atom/movable/screen/alert/status_effect/heretic_wax_leak, /atom/movable/screen/alert/status_effect/heretic_wax_shell, /atom/movable/screen/alert/status_effect/heretic_wax_prick),
 		PATH_RUST = list(/atom/movable/screen/alert/heretic_rust_healing, /atom/movable/screen/alert/status_effect/heretic_rust_roots, /atom/movable/screen/alert/status_effect/heretic_rust_corrosion, /atom/movable/screen/alert/status_effect/heretic_cloudstruck, /atom/movable/screen/alert/status_effect/heretic_amok, /atom/movable/screen/alert/status_effect/heretic_corrosion_curse),
@@ -305,9 +314,13 @@
 		PATH_TIDE = list(/atom/movable/screen/alert/status_effect/heretic_drenched, /atom/movable/screen/alert/status_effect/heretic_tide_drowning, /atom/movable/screen/alert/heretic_tide_depth),
 		PATH_GLASS = list(/atom/movable/screen/alert/status_effect/heretic_glass_fracture),
 		PATH_DANCE = list(/atom/movable/screen/alert/status_effect/heretic_dance_earworm, /atom/movable/screen/alert/status_effect/heretic_dance_invited, /atom/movable/screen/alert/status_effect/heretic_dance_partner, /atom/movable/screen/alert/status_effect/heretic_dance_lead, /atom/movable/screen/alert/status_effect/heretic_dance_horovod, /atom/movable/screen/alert/status_effect/heretic_dance_frenzy, /atom/movable/screen/alert/status_effect/heretic_dance_tarantism, /atom/movable/screen/alert/status_effect/heretic_dance_masquerade, /atom/movable/screen/alert/status_effect/heretic_dance_masked, /atom/movable/screen/alert/status_effect/heretic_dance_mired),
+		PATH_LEAD = list(/atom/movable/screen/alert/status_effect/heretic_lead_heavy, /atom/movable/screen/alert/status_effect/heretic_lead_zeroed),
+		PATH_DUSK = list(/atom/movable/screen/alert/heretic_dusk_suns, /atom/movable/screen/alert/status_effect/heretic_dusk_gripped, /atom/movable/screen/alert/status_effect/heretic_dusk_shadow, /atom/movable/screen/alert/status_effect/heretic_dusk_rot, /atom/movable/screen/alert/status_effect/heretic_dusk_lit, /atom/movable/screen/alert/status_effect/heretic_dusk_tether),
+		PATH_HAMMER = list(/atom/movable/screen/alert/heretic_hammer_anvils, /atom/movable/screen/alert/status_effect/heretic_hammer_catch, /atom/movable/screen/alert/status_effect/heretic_hammer_nailed, /atom/movable/screen/alert/status_effect/heretic_hammer_shattered, /atom/movable/screen/alert/status_effect/heretic_hammer_swing),
+		PATH_PLAGUE = list(/atom/movable/screen/alert/status_effect/heretic_plague_sterile, /atom/movable/screen/alert/status_effect/heretic_plague_fever, /atom/movable/screen/alert/heretic_plague_growths),
 		PATH_ASH = list(/atom/movable/screen/alert/status_effect/heretic_ash_shroud),
 		PATH_FLESH = list(/atom/movable/screen/alert/status_effect/heretic_flesh_latch),
-		PATH_LOCK = list(/atom/movable/screen/alert/restrained/handcuffed/heretic_lock, /atom/movable/screen/alert/restrained/legcuffed/heretic_lock),
+		PATH_LOCK = list(/atom/movable/screen/alert/restrained/handcuffed/heretic_lock),
 		PATH_SAND = list(/atom/movable/screen/alert/status_effect/heretic_sand_recall, /atom/movable/screen/alert/status_effect/heretic_sand_stasis, /atom/movable/screen/alert/status_effect/heretic_sand_rewind, /atom/movable/screen/alert/status_effect/heretic_sand_drought, /atom/movable/screen/alert/status_effect/heretic_sand_mired),
 	)
 	for(var/path_id in groups)

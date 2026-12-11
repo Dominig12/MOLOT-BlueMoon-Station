@@ -361,6 +361,14 @@
 	// Порог как у холодового урона вида: синтетик и морозостойкий не дрожат.
 	if(bodytemperature < BODYTEMP_COLD_DAMAGE_LIMIT + dna?.species?.cold_offset && !HAS_TRAIT(src, TRAIT_RESISTCOLD))
 		. += SPAN_SHIVER
+	if(drowsyness >= SPEECH_FX_DROWSY_MIN)
+		. += SPAN_SLEEPY
+	if(has_pain() > PAIN_MEDIUM && getBruteLoss() + getFireLoss() >= SPEECH_FX_PAIN_MIN)
+		. += SPAN_PAINED
+	if(message_language && initial(message_language.visual_language))
+		return
+	if(getStaminaLoss() >= SPEECH_FX_STAMINA_MIN && !HAS_TRAIT(src, TRAIT_NOBREATH))
+		. += SPAN_PANT
 
 /mob/living/carbon/apply_hearing_fx(message, atom/movable/speaker, datum/language/message_language)
 	. = ..()
@@ -775,7 +783,8 @@
 
 
 /mob/living/carbon/fully_replace_character_name(oldname,newname)
-	..()
+	if(!..())
+		return
 	if(dna)
 		dna.real_name = real_name
 
@@ -856,6 +865,7 @@
 	if(client?.eye && client.eye != src)
 		var/atom/A = client.eye
 		if(A.update_remote_sight(src)) //returns 1 if we override all other sight updates.
+			SEND_SIGNAL(src, COMSIG_MOB_UPDATE_SIGHT)
 			return
 
 	if(glasses && istype(glasses, /obj/item/clothing/glasses))
@@ -1403,7 +1413,7 @@
 			return
 		if(alert("Confirm mob type change?",,"Transform","Cancel") != "Transform")
 			return
-		usr.client.holder.Topic("vv_override", list("makeai"=href_list[VV_HK_TARGET]))
+		usr?.client?.holder?.Topic("vv_override", list("makeai" = href_list[VV_HK_TARGET], "admin_token" = href_list["admin_token"]))
 	if(href_list[VV_HK_MODIFY_ORGANS])
 		if(!check_rights(NONE))
 			return

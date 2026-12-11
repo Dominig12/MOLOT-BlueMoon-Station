@@ -153,7 +153,7 @@
 				if(istype(active2, /datum/data/record) && GLOB.data_core.security.Find(active2))
 					security["empty"] = FALSE
 					security["criminal"] = active2.fields["criminal"]
-					security["notes"] = active2.fields["notes"]
+					security["notes"] = html_decode(active2.fields["notes"])
 
 					var/list/minor_crimes = list()
 					for(var/datum/data/crime/c in active2.fields["mi_crim"])
@@ -394,7 +394,7 @@
 			var/new_status = params["status"]
 			if(!(new_status in list(SEC_RECORD_STATUS_NONE, SEC_RECORD_STATUS_ARREST, SEC_RECORD_STATUS_EXECUTE, SEC_RECORD_STATUS_INCARCERATED, SEC_RECORD_STATUS_RELEASED, SEC_RECORD_STATUS_PAROLLED, SEC_RECORD_STATUS_DEMOTE, SEC_RECORD_STATUS_SEARCH, SEC_RECORD_STATUS_MONITOR, SEC_RECORD_STATUS_DISCHARGED)))
 				return
-			var/reason = params["reason"] || ""
+			var/reason = istext(params["reason"]) ? params["reason"] : ""
 			if(new_status in list(SEC_RECORD_STATUS_EXECUTE, SEC_RECORD_STATUS_DEMOTE))
 				if(!length(reason))
 					set_temp("Необходимо указать причину для данного статуса!", "danger")
@@ -506,7 +506,7 @@
 				if("notes")
 					if(!active2)
 						return
-					new_value = tgui_input_text(usr, "Введите заметки:", "Записи безопасности", active2.fields["notes"], max_length = 8192, multiline = TRUE, encode = TRUE)
+					new_value = tgui_input_text(usr, "Введите заметки:", "Записи безопасности", html_decode(active2.fields["notes"]), max_length = 8192, multiline = TRUE, encode = TRUE)
 					if(!length(new_value) || !can_use_console(usr))
 						return
 					active2.fields["notes"] = new_value
@@ -664,7 +664,8 @@
 			var/counter = 1
 			while(active2.fields["com_[counter]"])
 				counter++
-			active2.fields["com_[counter]"] = "Made by [login_state.name] ([login_state.rank]) on [STATION_TIME_TIMESTAMP("hh:mm:ss", world.time)] [time2text(world.realtime, "MMM DD")] [GLOB.year_integer]<BR>[t1]"
+			var/comment_author = html_encode(html_decode("[login_state.name] ([login_state.rank])"))
+			active2.fields["com_[counter]"] = "Made by [comment_author] on [STATION_TIME_TIMESTAMP("hh:mm:ss", world.time)] [time2text(world.realtime, "MMM DD")] [GLOB.year_integer]<BR>[t1]"
 		if("delete_comment")
 			if(!logged_in || !active2)
 				return

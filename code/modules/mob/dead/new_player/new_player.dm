@@ -5,6 +5,7 @@
 	var/ready_reward_pending = FALSE
 	///Referenced when you want to delete the new_player later on in the code.
 	var/spawning = 0
+	var/latejoin_pending = FALSE
 
 	flags_1 = NONE
 
@@ -78,7 +79,8 @@
 	dat += "</form>"
 
 	winshow(src, "age_gate", TRUE)
-	var/datum/browser/popup = new(src, "age_gate", "<div align='center'>Age Gate</div>", 400, 250)
+	var/datum/browser/popup = new(src, "age_gate", "Age Gate", 400, 250)
+	popup.center_title = TRUE
 	popup.set_content(dat.Join())
 	popup.open(FALSE)
 	onclose(src, "age_gate")
@@ -323,7 +325,7 @@
 
 	var/mintime = max(CONFIG_GET(number/respawn_delay) * 600, (SSticker.round_start_time + (CONFIG_GET(number/respawn_minimum_delay_roundstart) * 600)) - world.time, 0)
 
-	var/this_is_like_playing_right = alert(src,"Точно уйти в наблюдатели? Зайти в раунд персонажем можно будет только через [round(mintime / 600, 0.1)] мин.","Наблюдение","Да","Нет")
+	var/this_is_like_playing_right = tgui_alert(src, "Точно уйти в наблюдатели? Зайти в раунд персонажем можно будет только через [round(mintime / 600, 0.1)] мин.", "Наблюдение", list("Да", "Нет"))
 
 	if(QDELETED(src) || !src.client || this_is_like_playing_right != "Да")
 		ready = PLAYER_NOT_READY
@@ -392,20 +394,13 @@
 
 /mob/dead/new_player/proc/IsJobUnavailable(rank, latejoin = FALSE)
 	var/datum/job/job = SSjob.GetJob(rank)
-	if(!job)
+	if(!job || !client)
 		return JOB_UNAVAILABLE_GENERIC
-	if((job.current_positions >= job.total_positions) && job.total_positions != -1)
-		if(job.title == "Assistant")
-			if(isnum(client.player_age) && client.player_age <= 14) //Newbies can always be assistants
-				return JOB_AVAILABLE
-			for(var/datum/job/J in SSjob.occupations)
-				if(J && J.current_positions < J.total_positions && J.title != job.title)
-					return JOB_UNAVAILABLE_SLOTFULL
-		else
-			return JOB_UNAVAILABLE_SLOTFULL
+	if(!SSjob.has_latejoin_slot(job, client))
+		return JOB_UNAVAILABLE_SLOTFULL
 	if(jobban_isbanned(src,rank))
 		return JOB_UNAVAILABLE_BANNED
-	if(QDELETED(src))
+	if(QDELETED(src) || !client)
 		return JOB_UNAVAILABLE_GENERIC
 	if(!job.player_old_enough(client))
 		return JOB_UNAVAILABLE_ACCOUNTAGE
@@ -420,7 +415,19 @@
 	return JOB_AVAILABLE
 
 /mob/dead/new_player/proc/AttemptLateSpawn(rank)
-	var/error = IsJobUnavailable(rank)
+	if(!client || spawning || latejoin_pending)
+		return FALSE
+	var/datum/weakref/client_ref = WEAKREF(client)
+	latejoin_pending = TRUE
+	try
+		. = perform_late_spawn(rank, client_ref)
+	catch(var/exception/failure)
+		latejoin_pending = FALSE
+		throw failure
+	latejoin_pending = FALSE
+
+/mob/dead/new_player/proc/perform_late_spawn(rank, datum/weakref/client_ref)
+	var/error = IsJobUnavailable(rank, latejoin = TRUE)
 	if(error != JOB_AVAILABLE)
 		alert(src, get_job_unavailable_error_message(error, rank))
 		return FALSE
@@ -444,17 +451,43 @@
 
 		if(CONFIG_GET(flag/arrivals_shuttle_require_undocked))
 			SSshuttle.arrivals.RequireUndocked(src)
-		arrivals_docked = SSshuttle.arrivals.mode != SHUTTLE_CALL
+			if(QDELETED(src) || !client || client != client_ref.resolve() || SSticker.late_join_disabled)
+				return FALSE
+			error = IsJobUnavailable(rank, latejoin = TRUE)
+			if(error != JOB_AVAILABLE)
+				alert(src, get_job_unavailable_error_message(error, rank))
+				return FALSE
+		arrivals_docked = SSshuttle.arrivals?.mode != SHUTTLE_CALL
+
+	if(QDELETED(src) || !client || client != client_ref.resolve())
+		return FALSE
+	var/datum/job/job = SSjob.GetJob(rank)
+	var/datum/mind/joining_mind = mind
+	var/previous_role = joining_mind?.assigned_role
+	var/was_unassigned = (src in SSjob.unassigned)
+	if(!SSjob.AssignRole(src, rank, latejoin = TRUE))
+		if(SSshuttle.arrivals?.damaged && CONFIG_GET(flag/arrivals_shuttle_require_safe_latejoin))
+			to_chat(src, span_warning("Шаттл прибытия повреждён. Поздний вход отменён; выберите профессию после восстановления шаттла."))
+		else
+			to_chat(src, span_warning("Не удалось назначить выбранную профессию. Попробуйте выбрать другую."))
+		LateChoices()
+		return FALSE
+
+	var/mob/living/character = create_character(TRUE, defer_render = TRUE)
+	if(!character)
+		if(!QDELETED(job))
+			job.current_positions--
+		if(!QDELETED(joining_mind) && joining_mind.assigned_role == rank)
+			joining_mind.assigned_role = previous_role
+		if(was_unassigned && !QDELETED(src))
+			SSjob.unassigned |= src
+		return FALSE
 
 	//Remove the player from the join queue if he was in one and reset the timer
 	SSticker.queued_players -= src
 	SSticker.queue_delay = 4
 
-	SSjob.AssignRole(src, rank, 1)
-
-	var/mob/living/character = create_character(TRUE, defer_render = TRUE)	//creates the human and transfers vars and mind
 	var/mob/living/carbon/human/spawned_body = character
-	var/datum/job/job = SSjob.GetJob(rank)
 
 	var/equip = SSjob.EquipRank(character, rank, TRUE)
 	job.after_latejoin_spawn(character)
@@ -502,7 +535,6 @@
 
 	GLOB.joined_player_list += character.ckey
 	GLOB.latejoiners += character
-	LAZYOR(character.client.prefs.slots_joined_as, character.client.prefs.default_slot)
 	LAZYOR(character.client.prefs.characters_joined_as, character.real_name)
 
 	if(CONFIG_GET(flag/allow_latejoin_antagonists) && humanc)	//Borgs aren't allowed to be antags. Will need to be tweaked if we get true latejoin ais.
@@ -544,6 +576,9 @@
 	open_job_menu()
 
 /mob/dead/new_player/proc/create_character(transfer_after, defer_render = FALSE)
+	if(!client)
+		return
+	var/datum/weakref/client_ref = WEAKREF(client)
 	spawning = 1
 	close_spawn_windows()
 
@@ -554,23 +589,18 @@
 	var/frn = CONFIG_GET(flag/force_random_names)
 	if(!frn)
 		frn = jobban_isbanned(src, "appearance")
-		if(QDELETED(src))
-			return
+	if(QDELETED(src) || !client || client != client_ref.resolve())
+		qdel(H)
+		if(!QDELETED(src))
+			spawning = FALSE
+		return
 	if(frn)
-		client.prefs.random_character()
+		client.prefs.random_character(preserve_height = FALSE)
 		client.prefs.real_name = client.prefs.pref_species.random_name(gender,1)
-	var/cur_scar_index = client.prefs.scars_index
-	if(client.prefs.persistent_scars && client.prefs.scars_list["[cur_scar_index]"])
-		var/scar_string = client.prefs.scars_list["[cur_scar_index]"]
-		var/valid_scars = ""
-		for(var/scar_line in splittext(scar_string, ";"))
-			if(H.load_scar(scar_line))
-				valid_scars += "[scar_line];"
-
-		client.prefs.scars_list["[cur_scar_index]"] = valid_scars
-		client.prefs.save_character()
+	client.prefs.apply_persistent_scars(H)
 
 	client.prefs.copy_to(H, initial_spawn = TRUE)
+	client.prefs.apply_persistent_nif(H)
 
 	// BLUEMOON ADD START - загрузка татуировок (после copy_to, чтобы regenerate_limbs() не уничтожил данные)
 	client.prefs.apply_tattoos_to_human(H)
@@ -578,11 +608,14 @@
 	H.dna.update_dna_identity()
 	var/datum/mind/player_mind = mind
 	if(player_mind)
+		player_mind.set_syndimatic_character(client.prefs, client.ckey, H)
 		if(transfer_after)
 			player_mind.late_joiner = TRUE
 		player_mind.active = 0					//we wish to transfer the key manually
 		// Навык движения задаётся до входа в исходное тело, чтобы хвост не считался непривычным.
 		player_mind.set_original_character(H)
+		var/datum/preferences/prefs = client.prefs
+		LAZYSET(prefs.slots_joined_as, "[prefs.default_slot]", list("mind" = WEAKREF(player_mind), "scars_index" = prefs.scars_index))
 		player_mind.transfer_to(H)					//won't transfer key since the mind is not active
 
 	H.name = real_name

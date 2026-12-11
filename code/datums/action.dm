@@ -202,8 +202,9 @@
 			if(button.icon_state != settings["bg_state"])
 				button.icon_state = settings["bg_state"]
 		else
-			if(button.icon != button_icon)
-				button.icon = button_icon
+			var/background_file = background_icon_file()
+			if(button.icon != background_file)
+				button.icon = background_file
 			if(button.icon_state != background_icon_state)
 				button.icon_state = background_icon_state
 
@@ -220,6 +221,12 @@
 	else
 		button.color = rgb(255,255,255,255)
 		return TRUE
+
+/// Способности еретика узнаются по фону bg_ecult и берут его из своего листа, а не из backgrounds.dmi tg.
+/datum/action/proc/background_icon_file()
+	if(background_icon_state == "bg_ecult")
+		return 'modular_bluemoon/icons/mob/actions/heretic_backgrounds.dmi'
+	return button_icon
 
 /datum/action/proc/ApplyIcon(atom/movable/screen/movable/action_button/current_button, force = FALSE)
 	if(icon_icon && button_icon_state && ((current_button.button_icon_state != button_icon_state) || force))
@@ -741,6 +748,16 @@
 	var/obj/item/organ/organ_target = target
 	name = "Use [organ_target.name]"
 
+/datum/action/item_action/organ_action/toggle_zoom
+	name = "Toggle Zoom"
+	icon_icon = 'icons/mob/actions/actions_items.dmi'
+	button_icon_state = "sniper_zoom"
+
+/datum/action/item_action/organ_action/toggle_zoom/New(Target)
+	..()
+	var/obj/item/organ/organ_target = target
+	name = "Toggle [organ_target.name] Zoom"
+
 
 /datum/action/item_action/cult_dagger
 	name = "Draw Blood Rune"
@@ -961,15 +978,6 @@
 	// Shares cooldowns with other cooldown abilities of the same value, not active if null
 	var/shared_cooldown
 
-/datum/action/cooldown/CreateButton()
-	var/atom/movable/screen/movable/action_button/button = ..()
-	button.maptext = ""
-	button.maptext_x = 8
-	button.maptext_y = 0
-	button.maptext_width = 24
-	button.maptext_height = 12
-	return button
-
 /datum/action/cooldown/IsAvailable()
 	return ..() && (next_use_time <= world.time)
 
@@ -1038,10 +1046,20 @@
 	if(!button)
 		return
 	var/time_left = max(next_use_time - world.time, 0)
-	if(text_cooldown)
-		button.maptext = MAPTEXT("<b>[round(time_left/10, 0.1)]</b>")
-	if(!owner || time_left == 0)
-		button.maptext = ""
+	if(button.cooldown_maptext)
+		button.cut_overlay(button.cooldown_maptext)
+		button.cooldown_maptext = null
+	if(owner && text_cooldown && time_left)
+		var/mutable_appearance/counter = new
+		// Счётчик рисуется поверх иконки и остаётся белым при затемнении кнопки.
+		counter.appearance_flags = RESET_COLOR | RESET_ALPHA
+		counter.layer = FLOAT_LAYER
+		counter.maptext_x = 8
+		counter.maptext_width = 24
+		counter.maptext_height = 16
+		counter.maptext = MAPTEXT("<b>[round(time_left / (1 SECONDS), 0.1)]</b>")
+		button.cooldown_maptext = counter
+		button.add_overlay(counter)
 	if(IsAvailable() && owner.click_intercept == src)
 		button.color = COLOR_GREEN
 

@@ -48,6 +48,7 @@
 			"icon" = "handcuffs",
 			"products" = list(
 				/obj/item/restraints/handcuffs/fake/kinky = 5,
+				/obj/item/restraints/handcuffs/armbinder = 3,
 				/obj/item/restraints/bondage_rope = 5,
 				/obj/item/clothing/head/helmet/space/deprivation_helmet = 5,
 				/obj/item/clothing/glasses/sunglasses/blindfold = 4,
@@ -276,7 +277,7 @@
 /obj/machinery/vending/kink/Initialize(mapload)
 	. = ..()
 #ifndef UNIT_TESTS
-	if(mapload && prob(0.1))
+	if(mapload && onstation && prob(0.1))
 		var/turf/T = get_turf(src)
 		if(T)
 			qdel(src)

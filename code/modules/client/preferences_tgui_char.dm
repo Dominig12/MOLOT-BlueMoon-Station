@@ -34,6 +34,7 @@
 
 /datum/character_setup
 	var/datum/preferences/prefs
+	var/datum/hair_paint_editor/setup/hair_paint_editor
 	var/tmp/preview_dirty = TRUE
 	var/tmp/preview_update_pending = FALSE
 	var/list/feature_field_cache
@@ -68,6 +69,7 @@
 
 /datum/character_setup/Destroy(force, ...)
 	stop_sound_preview()
+	QDEL_NULL(hair_paint_editor)
 	SStgui.close_uis(src)
 	QDEL_LIST_ASSOC_VAL(viewer_screens)
 	prefs = null
@@ -77,10 +79,11 @@
 /datum/character_setup/proc/character_state()
 	var/static/list/keys = list(
 		"real_name", "character_slot_name", "nameless", "age", "gender", "custom_species", "custom_names", "be_random_name",
-		"hide_ckey", "custom_blood_color", "blood_color", "prefered_security_department", "preferred_ai_core_display",
+		"hide_ckey", "custom_blood_color", "blood_color", "blood_type", "prefered_security_department", "preferred_ai_core_display",
 		"pda_color", "pda_style", "pda_skin", "pda_ringtone", "pda_theme", "silicon_lawset", "jumpsuit_style",
 		"features", "skin_tone", "use_custom_skin_tone", "eye_type", "split_eye_colors", "left_eye_color", "right_eye_color",
 		"hair_style", "hair_color", "facial_hair_style", "facial_hair_color", "grad_style", "grad_color",
+		"hair_paint", "facial_hair_paint",
 		"modified_limbs", "organ_mods", "implant_mods", "chosen_limb_id", "body_weight", "scars_list", "bgstate",
 		"custom_speech_verb", "custom_speech_verb_ru", "custom_tongue", "custom_laugh", "language",
 		"bark_id", "bark_speed", "bark_pitch", "bark_variance", "enable_personal_chat_color", "personal_chat_color",
@@ -383,6 +386,7 @@
 	LAZYREMOVE(viewer_screens, user)
 	qdel(viewer_screen)
 	if(!length(viewer_screens))
+		QDEL_NULL(hair_paint_editor)
 		stop_sound_preview()
 
 /datum/character_setup/ui_interact(mob/user, datum/tgui/ui)
@@ -475,6 +479,11 @@
 	fields += list(color_ff("mcolor3", "Третичный цвет тела", FEATURE_COLOR_MUTANT))
 	fields += list(ff("genitals_use_skintone", "Гениталии в цвет кожи", FEATURE_BOOL))
 
+	var/list/height_options = list()
+	for(var/preset in GLOB.character_height_presets)
+		height_options[preset] = GLOB.character_height_presets[preset]["label"]
+	fields += list(list_ff("character_height", "Рост", height_options, hint = "Меняет высоту спрайта, сохраняя его ширину."))
+
 	var/list/body_size_field = num_ff("body_size", "Размер тела, %", CONFIG_GET(number/body_size_min) * 100, CONFIG_GET(number/body_size_max) * 100)
 	body_size_field["scale"] = 100
 	body_size_field["step"] = 0.5
@@ -529,6 +538,10 @@
 
 	fields += list(ff("has_cock", "Иметь пенис", FEATURE_BOOL))
 	fields += list(color_ff("cock_color", "Цвет пениса", FEATURE_COLOR_LIMITED))
+	fields += list(ff("cock_dynamic_size", "Динамический размер", FEATURE_BOOL))
+	fields += list(list_ff("cock_sprite_size", "Размер спрайта", GLOB.cock_sprite_sizes))
+	fields += list(list_ff("cock_flaccid_sprite_size", "Размер спрайта в спокойном состоянии", GLOB.cock_sprite_sizes))
+	fields += list(list_ff("cock_erect_sprite_size", "Размер спрайта в возбуждённом состоянии", GLOB.cock_sprite_sizes))
 	fields += list(num_ff("cock_length", "Длина пениса, см", CONFIG_GET(number/penis_min_inches_prefs), CONFIG_GET(number/penis_max_inches_prefs)))
 	var/list/cock_max_field = num_ff("cock_max_length", "Максимальная длина, см", 0, CONFIG_GET(number/penis_max_inches_prefs))
 	cock_max_field["deletable"] = TRUE
@@ -543,6 +556,14 @@
 	var/list/cock_ratio_field = num_ff("cock_diameter_ratio", "Коэффициент диаметра", CONFIG_GET(number/diameter_ratio_min_size_prefs), CONFIG_GET(number/diameter_ratio_max_size_prefs), FEATURE_SCOPE_FEATURE, FEATURE_SPRITE_SCALE_HINT)
 	cock_ratio_field["step"] = 0.01
 	fields += list(cock_ratio_field)
+	fields += list(num_ff("cock_flaccid_length", "Длина в спокойном состоянии, см", CONFIG_GET(number/penis_min_inches_prefs), CONFIG_GET(number/penis_max_inches_prefs)))
+	var/list/cock_flaccid_width_field = num_ff("cock_flaccid_width", "Ширина в спокойном состоянии, см", 0.1, CONFIG_GET(number/penis_max_inches_prefs))
+	cock_flaccid_width_field["step"] = 0.1
+	fields += list(cock_flaccid_width_field)
+	fields += list(num_ff("cock_erect_length", "Длина в возбуждённом состоянии, см", CONFIG_GET(number/penis_min_inches_prefs), CONFIG_GET(number/penis_max_inches_prefs)))
+	var/list/cock_erect_width_field = num_ff("cock_erect_width", "Ширина в возбуждённом состоянии, см", 0.1, CONFIG_GET(number/penis_max_inches_prefs))
+	cock_erect_width_field["step"] = 0.1
+	fields += list(cock_erect_width_field)
 	fields += list(list_ff("cock_visibility", "Видимость пениса", visibility_options))
 	fields += list(ff("cock_accessible", "Пенис всегда доступен", FEATURE_BOOL))
 	fields += list(ff("cock_stuffing", "Игрушки и пополнение", FEATURE_BOOL))
@@ -830,7 +851,7 @@
 
 /datum/character_setup/proc/mutant_part_needs_species_filter(part)
 	switch(part)
-		if("ipc_antenna", "tail_human", "mam_tail", "snout", "mam_snouts", "taur", "ears", "mam_ears")
+		if("ipc_antenna", "mam_tail", "snout", "mam_snouts", "taur", "ears", "mam_ears")
 			return TRUE
 	return FALSE
 
@@ -908,11 +929,20 @@
 
 	data["colorOverride"] = !!species.use_skintones && !!feats["genitals_use_skintone"]
 	data["cockShape"] = build_cock_shape_data()
+	if(feats["has_cock"])
+		if(feats["cock_dynamic_size"])
+			data["cockSpriteSizes"] = list(
+				"cock_flaccid_sprite_size" = cock_sprite_size_data("cock_flaccid_sprite_size"),
+				"cock_erect_sprite_size" = cock_sprite_size_data("cock_erect_sprite_size"),
+			)
+		else
+			data["cockSpriteSizes"] = list("cock_sprite_size" = cock_sprite_size_data("cock_sprite_size"))
 
 	var/list/parts = list()
 	parts += list(genital_part_block("penis", "has_cock", "Пенис", list(
-		"cock_color", "cock_shape", "cock_length", "cock_max_length", "cock_min_length",
-		"cock_diameter_ratio", "cock_visibility", "cock_accessible", "cock_stuffing",
+		"cock_color", "cock_shape", "cock_dynamic_size", "cock_sprite_size", "cock_length", "cock_max_length", "cock_min_length",
+		"cock_diameter_ratio", "cock_flaccid_sprite_size", "cock_flaccid_length", "cock_flaccid_width",
+		"cock_erect_sprite_size", "cock_erect_length", "cock_erect_width", "cock_visibility", "cock_accessible", "cock_stuffing",
 	)))
 	parts += list(genital_part_block("testicles", "has_balls", "Яички", list(
 		"balls_color", "balls_shape", "balls_size", "balls_visibility",
@@ -944,6 +974,21 @@
 	data["neckfire"] = !!feats["neckfire"]
 
 	return data
+
+/datum/character_setup/proc/cock_sprite_size_data(key)
+	var/list/profile = cock_sprite_size_profile(key)
+	var/list/size_labels = profile["size_labels"]
+	return list("options" = profile["options"], "value" = size_labels[prefs.features[key]] || COCK_SPRITE_SIZE_AUTO)
+
+/datum/character_setup/proc/cock_sprite_size_profile(key)
+	var/aroused
+	switch(key)
+		if("cock_flaccid_sprite_size")
+			aroused = FALSE
+		if("cock_erect_sprite_size")
+			aroused = TRUE
+	var/use_skintone = prefs.pref_species?.use_skintones && !prefs.use_custom_skin_tone
+	return get_cock_sprite_size_profile(prefs.features["cock_shape"], prefs.features, prefs.parent?.can_have_part("taur"), use_skintone, aroused)
 
 /datum/character_setup/proc/genital_part_block(glow_key, active_key, label, list/fields, sub_glow_key)
 	var/list/feats = prefs.features
@@ -979,6 +1024,10 @@
 			return feats["breasts_sprite_variant"] != "Old"
 		if("breasts_fluid")
 			return !!feats["breasts_producing"]
+		if("cock_sprite_size", "cock_length", "cock_max_length", "cock_min_length", "cock_diameter_ratio")
+			return !feats["cock_dynamic_size"]
+		if("cock_flaccid_sprite_size", "cock_flaccid_length", "cock_flaccid_width", "cock_erect_sprite_size", "cock_erect_length", "cock_erect_width")
+			return !!feats["cock_dynamic_size"]
 	return TRUE
 
 /datum/character_setup/proc/markings_type()
@@ -1653,7 +1702,7 @@
 		return
 	var/mob/user = prefs?.parent?.mob
 	if(user)
-		user.playsound_local(user, sound_path, round(user.client.prefs.get_sound_volume("bark") * 0.7), vary = TRUE, frequency = pitch, channel = sound_preview_channel)
+		user.playsound_local(user, sound_path, 70, vary = TRUE, frequency = pitch, channel = sound_preview_channel)
 
 /proc/loadout_ui_label(key)
 	switch(key)
@@ -2242,7 +2291,7 @@
 
 		var/emissive_key = part
 		switch(part)
-			if("mam_tail", "tail_lizard", "tail_human")
+			if("mam_tail", "tail_lizard")
 				emissive_key = "tail"
 			if("mam_ears")
 				emissive_key = "ears"
@@ -2258,6 +2307,7 @@
 			"glowKey" = emissive_key,
 			"hasGlow" = (emissive_key in GLOB.emissive_parts_list),
 			"glow" = emissive_part_enabled(prefs.features, emissive_key),
+			"canPaint" = (part in appearance_paint_accessory_parts()),
 			"colors" = mutant_part_colors(part),
 		))
 	return parts
@@ -2388,25 +2438,17 @@
 	switch(part)
 		if("tail_lizard")
 			features["taur"] = "None"
-			features["tail_human"] = "None"
-			features["mam_tail"] = "None"
-		if("tail_human")
-			features["taur"] = "None"
-			features["tail_lizard"] = "None"
 			features["mam_tail"] = "None"
 		if("mam_tail")
 			features["taur"] = "None"
-			features["tail_human"] = "None"
 			features["tail_lizard"] = "None"
 		if("xenotail")
 			features["mam_tail"] = "None"
 			features["taur"] = "None"
-			features["tail_human"] = "None"
 			features["tail_lizard"] = "None"
 		if("taur")
 			features["mam_tail"] = "None"
 			features["xenotail"] = "None"
-			features["tail_human"] = "None"
 			features["tail_lizard"] = "None"
 			features["arachnid_spinneret"] = "None"
 		if("snout")
@@ -2473,13 +2515,21 @@
 
 	var/scope = field["scope"]
 	var/raw = params["value"]
+	var/list/list_options = field["options"]
+	var/list/sprite_size_labels
+	if(list_options == GLOB.cock_sprite_sizes)
+		var/list/profile = cock_sprite_size_profile(key)
+		list_options = profile["options"]
+		sprite_size_labels = profile["size_labels"]
 	if(!isnull(params["dir"]))
 		var/list/options = list()
 		var/current = read_feature_raw(key, scope)
 		switch(field["type"])
 			if(FEATURE_LIST)
-				for(var/option in field["options"])
+				for(var/option in list_options)
 					options += option
+				if(sprite_size_labels)
+					current = sprite_size_labels[current] || COCK_SPRITE_SIZE_AUTO
 				if(field["deletable"])
 					options.Insert(1, "")
 					if(!current)
@@ -2523,7 +2573,7 @@
 				prefs.features -= key
 				preview_dirty = TRUE
 				return
-			if(!(raw in field["options"]))
+			if(!(raw in list_options))
 				return
 			write_feature(key, raw, scope)
 			apply_list_cascade(key, raw)
@@ -2873,12 +2923,31 @@
 		old_cost = old_option["cost"]
 	if(isnull(option["path"]))
 		prefs.organ_mods -= slot
+		// Возврат к обычному органу снимает имплант, занимавший этот слот (например, оптику Кироши).
+		var/list/slot_implants = list()
+		for(var/implant_id in prefs.implant_mods)
+			var/list/implant_option = prefs.body_mod_implant_option(implant_id)
+			if(implant_option && implant_option["organ_slot"] == slot)
+				slot_implants += implant_id
+		for(var/implant_id in slot_implants)
+			prefs.implant_mods -= implant_id
 		preview_dirty = TRUE
 		return
+	// Импланты вроде оптики Кироши занимают тот же слот: выбор органа снимает их и возвращает очки.
+	var/implant_refund = 0
+	var/list/conflicting_implants = list()
+	for(var/implant_id in prefs.implant_mods)
+		var/list/implant_option = prefs.body_mod_implant_option(implant_id)
+		if(implant_option && implant_option["organ_slot"] == slot)
+			if(!prefs.body_mod_implant_locked(implant_option))
+				implant_refund += implant_option["cost"]
+			conflicting_implants += implant_id
 	var/balance = quirk_balance()
-	if(balance + old_cost - option["cost"] < min(0, balance))
-		to_chat(user, span_warning("Недостаточно баланса: нужно ещё [option["cost"] - quirk_balance() - old_cost] очков квирков."))
+	if(balance + old_cost + implant_refund - option["cost"] < min(0, balance))
+		to_chat(user, span_warning("Недостаточно баланса: нужно ещё [option["cost"] - quirk_balance() - old_cost - implant_refund] очков квирков."))
 		return
+	for(var/implant_id in conflicting_implants)
+		prefs.implant_mods -= implant_id
 	prefs.organ_mods[slot] = option["id"]
 	preview_dirty = TRUE
 
@@ -2898,9 +2967,23 @@
 		prefs.implant_mods -= implant_id
 		preview_dirty = TRUE
 		return
-	if(balance - option["cost"] < min(0, balance))
+	if(prefs.body_mod_implant_locked(option))
+		to_chat(user, span_warning(prefs.body_mod_implant_lock_reason(option) || "Вид этого персонажа не позволяет заменить этот орган."))
+		return
+	// Снятые конфликтующие импланты (другая рука/нога/глаза) возвращают свои очки.
+	var/refund = prefs.body_mod_implant_swap_refund(implant_id)
+	var/organ_slot = option["organ_slot"]
+	if(organ_slot)
+		var/list/organ_option = prefs.body_mod_organ_option(organ_slot, prefs.organ_mods[organ_slot])
+		if(organ_option)
+			refund += organ_option["cost"]
+	if(balance + refund - option["cost"] < min(0, balance))
 		to_chat(user, span_warning("Недостаточно баланса для этого импланта!"))
 		return
+	for(var/conflicting_id in prefs.body_mod_implant_conflicts(implant_id))
+		prefs.implant_mods -= conflicting_id
+	if(organ_slot)
+		prefs.organ_mods -= organ_slot
 	prefs.implant_mods[implant_id] = TRUE
 	preview_dirty = TRUE
 
@@ -2920,7 +3003,20 @@
 	for(var/lawset_name in config_laws)
 		lawset_options += lawset_name
 
+	var/list/blood_type_options = list(list("label" = "Рандом", "value" = BLOOD_TYPE_RANDOM, "description" = "Случайная группа при создании персонажа."))
+	for(var/blood_type in GLOB.regular_bloods)
+		var/description = "Без дополнительных бонусов."
+		switch(blood_type)
+			if("O-", "O+")
+				description = "Донорская кровь [blood_type] подходит только той же группе и резусу."
+			if("A-", "A+")
+				description = "+[BLOOD_TYPE_A_VIRUS_RESISTANCE] п. п. к сопротивлению заражению вирусами при контакте или через воздух."
+			if("B-", "B+")
+				description = "+[BLOOD_TYPE_B_STAMINA_BONUS] к максимальному запасу выносливости."
+		blood_type_options += list(list("label" = blood_type, "value" = blood_type, "description" = description))
+
 	options_cache = list(
+		"bloodTypes" = blood_type_options,
 		"securityDepts" = GLOB.security_depts_prefs,
 		"aiCoreScreens" = GLOB.ai_core_display_screens,
 		"pdaStyles" = GLOB.pda_styles,
@@ -2945,6 +3041,7 @@
 	data["speciesName"] = prefs.pref_species.name
 	data["tab"] = prefs.character_settings_tab
 	data["theme"] = prefs.character_setup_theme
+	data["appearanceSplitView"] = !!prefs.character_setup_appearance_split_view
 	data["autoSaveOnSwitch"] = prefs.character_setup_autosave
 	data["autoSaveActivePreset"] = prefs.character_setup_preset_autosave
 	var/list/presets_data = list()
@@ -2966,11 +3063,13 @@
 	data["activeCharacterPreset"] = prefs.active_character_preset
 	data["selectedCharacterPreset"] = selected_character_preset
 	data["emissivesAllowed"] = !!prefs.features["allow_emissives"]
+	var/paint_blocked_reason = hair_paint_blocked_reason(user?.client)
+	data["hairPaintAllowed"] = isnull(paint_blocked_reason)
+	data["hairPaintBlockedReason"] = paint_blocked_reason
 	data["hasUnsavedChanges"] = character_state() != saved_character_state
 	data["saveNotice"] = save_notice
 	data["playingSoundPreview"] = world.time < sound_preview_until ? sound_preview_kind : null
 
-	data["localStorageName"] = prefs.get_local_storage_name(user.client)
 	data["offerActive"] = !!prefs.offer
 	if(prefs.offer)
 		data["redemptionCode"] = prefs.offer.redemption_code
@@ -3043,6 +3142,8 @@
 	data["hideCkey"] = prefs.hide_ckey
 	data["customBloodColor"] = prefs.custom_blood_color
 	data["bloodColor"] = prefs.blood_color
+	data["bloodType"] = prefs.blood_type
+	data["canSelectBloodType"] = prefs.pref_species.can_choose_blood_type()
 	data["hardsuitWithTail"] = !!prefs.features["hardsuit_with_tail"]
 
 	data["secDept"] = prefs.prefered_security_department
@@ -3279,13 +3380,18 @@
 
 	var/list/implants = list()
 	for(var/list/option in GLOB.body_mod_implants)
-		implants += list(list(
+		var/locked = prefs.body_mod_implant_locked(option)
+		var/list/implant_row = list(
 			"id" = option["id"],
 			"label" = option["label"],
 			"desc" = option["desc"],
 			"cost" = option["cost"],
 			"selected" = !!prefs.implant_mods[option["id"]],
-		))
+			"locked" = locked,
+		)
+		if(locked)
+			implant_row["lockReason"] = prefs.body_mod_implant_lock_reason(option) || "Вид этого персонажа не позволяет установить этот имплант."
+		implants += list(implant_row)
 	data["implants"] = implants
 	return data
 
@@ -3371,29 +3477,31 @@
 	var/mob/user = prefs.parent?.mob
 	if(!user?.client)
 		return
-	var/savefile/S = prefs.save_character(export = TRUE)
-	if(!istype(S, /savefile))
-		to_chat(user, span_warning("Не удалось экспортировать персонажа."))
+	if(world.time < prefs.player_transfer_cooldown)
+		to_chat(user, span_warning("Подождите перед повторным экспортом персонажа."))
 		return
-	user.client.local_storage_name_read = FALSE
-	user.client.Export(S)
-	to_chat(user, span_notice("Персонаж экспортирован в локальную копию."))
+	prefs.player_transfer_cooldown = world.time + 10 SECONDS
+	prefs.download_character_json(user)
 
 /datum/character_setup/proc/slot_import()
 	var/mob/user = prefs.parent?.mob
 	if(!user?.client)
 		return
-	var/savefile/S = new(user.client.Import())
-	if(!istype(S, /savefile))
-		to_chat(user, span_warning("Не удалось импортировать персонажа из локальной копии."))
-		return
-	if(!prefs.load_character(provided = S))
-		to_chat(user, span_warning("Не удалось импортировать персонажа из локальной копии."))
+	if(!prefs.upload_character_json(user))
 		return
 	character_revision++
 	preview_dirty = TRUE
-	to_chat(user, span_notice("Персонаж импортирован из локальной копии."))
-	prefs.save_character(TRUE)
+	SStgui.update_uis(src)
+
+/datum/character_setup/proc/slot_import_legacy()
+	var/mob/user = prefs.parent?.mob
+	if(!user?.client)
+		return
+	if(!prefs.upload_legacy_character(user))
+		return
+	character_revision++
+	preview_dirty = TRUE
+	SStgui.update_uis(src)
 
 /datum/character_setup/proc/slot_give()
 	var/mob/user = prefs.parent?.mob
@@ -3402,75 +3510,78 @@
 	if(prefs.offer)
 		qdel(prefs.offer)
 		return
-	var/savefile/S = prefs.save_character(export = TRUE)
-	if(!istype(S, /savefile))
+	var/character_json = prefs.export_character_json()
+	if(!character_json)
 		tgui_alert_async(user, "Не удалось подготовить передачу, попробуйте позже.")
 		return
-	var/datum/character_offer_instance/offer_datum = new(user.ckey, S)
+	var/datum/character_offer_instance/offer_datum = new(user.ckey, character_json)
 	if(QDELETED(offer_datum))
 		tgui_alert_async(user, "Не удалось подготовить передачу, попробуйте позже.")
 		return
 	offer_datum.RegisterSignal(user, COMSIG_MOB_CLIENT_LOGOUT, TYPE_PROC_REF(/datum/character_offer_instance, on_quit))
 	prefs.offer = offer_datum
-	tgui_alert_async(user, "Код передачи: [offer_datum.redemption_code] - отправьте его получателю.")
+	tgui_alert_async(user, "Код передачи: [offer_datum.redemption_code]. Сообщите его игроку, которому хотите передать персонажа.")
 
 /datum/character_setup/proc/slot_retrieve()
 	var/mob/user = prefs.parent?.mob
 	if(!user)
 		return
 	if(!length(GLOB.character_offers))
-		tgui_alert_async(user, "Активных предложений нет.")
+		tgui_alert_async(user, "Сейчас нет персонажей, предложенных для передачи.")
 		return
-	var/retrieve_code = tgui_input_text(user, "Введите 5-значный код передачи.", "Получение персонажа", null, 5)
+	var/retrieve_code = tgui_input_text(user, "Введите код передачи из пяти цифр.", "Получение персонажа", null, 5)
 	if(!retrieve_code)
 		return
 	if(!text2num(retrieve_code))
-		tgui_alert_async(user, "Подходят только цифры.")
+		tgui_alert_async(user, "Код должен состоять только из цифр.")
 		return
 	if(length(retrieve_code) != 5)
-		tgui_alert_async(user, "Ровно 5 цифр, не больше и не меньше.")
+		tgui_alert_async(user, "В коде должно быть ровно пять цифр. Проверьте его и попробуйте снова.")
 		return
 	var/datum/character_offer_instance/offer_datum = LAZYACCESS(GLOB.character_offers, retrieve_code)
 	if(!offer_datum)
-		tgui_alert_async(user, "Такого кода нет.")
+		tgui_alert_async(user, "Предложение с таким кодом не найдено. Проверьте код: возможно, персонажа уже забрали.")
 		return
 	if(prefs.offer == offer_datum)
-		tgui_alert_async(user, "Нельзя принять собственное предложение.")
+		tgui_alert_async(user, "Нельзя получить собственное предложение.")
 		return
 
-	var/savefile/offered_file = offer_datum.character_savefile
 	var/mob/living/the_owner = get_mob_by_ckey(offer_datum.owner_ckey)
-	if(prefs.savefile_needs_update(offered_file) == -2)
-		tgui_alert_async(user, "Этот сейвфайл повреждён.")
-		to_chat(the_owner, span_boldwarning("Что-то пошло не так при передаче, она отменена."))
-		qdel(offer_datum)
+	var/receiving_slot = prefs.default_slot
+	var/list/slot_names = prefs.get_slot_names()
+	var/current_name = slot_names?[receiving_slot]
+	var/question = current_name \
+		? "Получить персонажа в слот [receiving_slot] вместо «[current_name]»? Чтобы ничего не заменять, сначала выберите пустой слот. Закрытые данные и коллекции останутся прежними." \
+		: "Импортировать переданного персонажа в слот [receiving_slot]? Закрытые данные и коллекции останутся прежними."
+	if(tgui_alert(user, question, "Получение персонажа", list("Импортировать", "Отмена")) != "Импортировать")
 		return
-
-	var/character_name
-	offered_file["real_name"] >> character_name
-	var/confirm = tgui_alert(user, "Вы перезапишете текущий слот персонажем [character_name]. Продолжить?", "Подтверждение", list("Да", "Нет"))
-	if(confirm != "Да")
+	if(QDELETED(offer_datum) || user.client?.prefs != prefs || prefs.default_slot != receiving_slot)
+		tgui_alert_async(user, "Предложение больше недоступно или выбранный слот изменился. Начните получение заново.")
 		return
-	if(QDELETED(offer_datum))
-		tgui_alert_async(user, "Этот персонаж уже недоступен.")
+	var/backup_path
+	if(current_name)
+		backup_path = prefs.backup_character_before_import(receiving_slot)
+		if(!backup_path)
+			tgui_alert_async(user, "Не удалось сохранить копию «[current_name]». Выберите пустой слот и попробуйте снова.")
+			return
+	if(!prefs.import_character_json(offer_datum.character_json))
+		tgui_alert_async(user, "Не удалось импортировать персонажа. Сообщите об ошибке разработчикам.")
+		to_chat(the_owner, span_boldwarning("Передача персонажа не завершилась из-за ошибки импорта. Сообщите об этом разработчикам."))
 		return
-	to_chat(the_owner, span_boldwarning("[user.key] забрал вашего персонажа, [character_name]!"))
-	if(!prefs.load_character(provided = offered_file))
-		tgui_alert_async(user, "Что-то пошло не так при загрузке сейвфайла, сообщите об этом администрации.")
-		to_chat(the_owner, span_boldwarning("Что-то пошло не так на последнем шаге передачи, сообщите об этом."))
-		qdel(offer_datum)
-		return
+	to_chat(the_owner, span_notice("[user.key] получил переданного персонажа."))
+	prefs.log_character_replacement("получение от [offer_datum.owner_ckey]", receiving_slot, prefs.real_name, current_name, backup_path)
 	character_revision++
 	preview_dirty = TRUE
-	tgui_alert_async(user, "Персонаж [character_name] получен!")
-	prefs.save_character(TRUE)
+	tgui_alert_async(user, "Персонаж получен и сохранён в слот [receiving_slot].")
+	if(length(prefs.player_transfer_notices))
+		to_chat(user, span_warning("При получении [html_encode(jointext(prefs.player_transfer_notices, "; "))]."))
 	qdel(offer_datum)
 
 /datum/character_setup/proc/format_help_text()
 	return {"Форматирование описания персонажа:
 
 *текст* или _текст_ — курсив
-!текст! — жирный
+!текст! или **текст** — жирный
 ^текст^ — крупный шрифт
 |текст| — по центру
 ((текст)) — мелкий шрифт
@@ -3478,7 +3589,7 @@
 - Списки: строка начинается с * (поддерживаются вложенные)
 --- — горизонтальная линия
 -=RRGGBB текст =- — цвет (hex, например -=ff0000 красный=- , -=00ff00 зелёный=-)
-Экранирование: \\* \\! \\_ \\^ \\| \\( \\)
+Экранирование: \\* \\! \\_ \\^ \\| \\(( \\))
 "}
 
 /datum/character_setup/proc/format_help()
@@ -3502,9 +3613,9 @@
 		if("ooc_notes")
 			prefs.features["ooc_notes"] = clip_text(text, MAX_FLAVOR_LEN)
 		if("security_records")
-			prefs.security_records = clip_text(text, MAX_FLAVOR_LEN)
+			prefs.security_records = encode_character_record(text)
 		if("medical_records")
-			prefs.medical_records = clip_text(text, MAX_FLAVOR_LEN)
+			prefs.medical_records = encode_character_record(text)
 		if("deathgasp")
 			if(isnull(text))
 				return
@@ -3532,16 +3643,17 @@
 		if("ooc_notes")
 			config = list("OOC-заметки", prefs.features["ooc_notes"], MAX_FLAVOR_LEN)
 		if("security_records")
-			config = list("Охранные записи", prefs.security_records, MAX_FLAVOR_LEN)
+			config = list("Охранные записи", html_decode(prefs.security_records), MAX_FLAVOR_LEN)
 		if("medical_records")
-			config = list("Медицинские записи", prefs.medical_records, MAX_FLAVOR_LEN)
+			config = list("Медицинские записи", html_decode(prefs.medical_records), MAX_FLAVOR_LEN)
 		if("deathgasp")
 			config = list("Эмоут смерти", prefs.features["custom_deathgasp"], MAX_DEATHGASP_LEN)
 		else
 			return
 	var/opened_slot = prefs.default_slot
 	var/mob/user = prefs.parent?.mob
-	var/new_text = tgui_input_text(user, "", config[1], config[2], config[3], TRUE, FALSE, 0, FALSE, format_help_text())
+	var/hint = (field == "taste" || field == "smell" || field == "deathgasp") ? null : format_help_text()
+	var/new_text = tgui_input_text(user, "", config[1], config[2], config[3], multiline = TRUE, hint = hint)
 	if(isnull(new_text))
 		return TRUE
 	if(prefs.default_slot != opened_slot)
@@ -3559,11 +3671,12 @@
 	data["speciesLore"] = prefs.features["custom_species_lore"]
 	data["oocNotes"] = prefs.features["ooc_notes"]
 	data["deathgasp"] = prefs.features["custom_deathgasp"]
-	data["securityRecords"] = prefs.security_records
-	data["medicalRecords"] = prefs.medical_records
+	data["securityRecords"] = html_decode(prefs.security_records)
+	data["medicalRecords"] = html_decode(prefs.medical_records)
 
 	data["headshots"] = build_headshot_slots(prefs.features["headshot_links"], MAX_HEADSHOTS)
 	data["nakedHeadshots"] = build_headshot_slots(prefs.features["headshot_naked_links"], MAX_HEADSHOTS_NAKED)
+	data["autoBorgHeadshot"] = !!prefs.features["auto_borg_headshot"]
 	data["headshotMaxLen"] = CHARACTER_SETUP_HEADSHOT_MAX_LEN
 	data["assPhoto"] = prefs.features["ass_photo"] || ""
 
@@ -3716,6 +3829,14 @@
 			prefs.save_pref_var("character_setup_theme")
 			return TRUE
 
+		if("set_appearance_split_view")
+			var/split_view = !!params["value"]
+			if(split_view == prefs.character_setup_appearance_split_view)
+				return
+			prefs.character_setup_appearance_split_view = split_view
+			prefs.save_pref_var("character_setup_appearance_split_view")
+			return TRUE
+
 		if("switch_slot")
 			var/new_slot = num_param(params["slot"])
 			if(isnull(new_slot) || new_slot != round(new_slot) || new_slot < 1 || new_slot > prefs.max_save_slots || new_slot == prefs.default_slot)
@@ -3735,11 +3856,10 @@
 			var/list/slot_names = prefs.get_slot_names()
 			if(slot_names?[new_slot])
 				var/old_slot = prefs.default_slot
+				// Номер слота load_character записал в файл сам, полная запись префов тут не нужна.
 				if(!prefs.load_character(new_slot, bypass_cooldown = TRUE))
 					prefs.default_slot = old_slot
 					return
-				// Номер слота load_character уже записал в файл, полная запись префов уходит отдельным тиком.
-				prefs.queue_save_pref(1, TRUE)
 			else
 				if(!prefs.create_character(new_slot))
 					return
@@ -3773,6 +3893,10 @@
 			if(!prefs.load_character(prefs.default_slot, bypass_cooldown = TRUE))
 				save_notice = "Не удалось загрузить сохранённого персонажа."
 				return TRUE
+			var/mob/living/silicon/robot/robot = usr
+			if(istype(robot) && robot.mind)
+				robot.mind.auto_borg_headshot = !!prefs.features["auto_borg_headshot"]
+				robot.profile?.update_static_data_for_all_viewers(ignore_cooldown = TRUE)
 			save_notice = "Восстановлено последнее сохранение."
 			character_revision++
 			preview_dirty = TRUE
@@ -3784,9 +3908,8 @@
 
 		if("delete_slot")
 			var/del_slot = num_param(params["slot"])
-			if(isnull(del_slot))
-				del_slot = prefs.default_slot
-			prefs.delete_character(del_slot)
+			if(!prefs.delete_character(del_slot))
+				return
 			character_revision++
 			preview_dirty = TRUE
 			return TRUE
@@ -3918,6 +4041,13 @@
 			usr.mind?.hide_ckey = prefs.hide_ckey
 			return TRUE
 
+		if("set_blood_type")
+			var/new_blood_type = params["value"]
+			if(!prefs.pref_species.can_choose_blood_type() || (new_blood_type != BLOOD_TYPE_RANDOM && !(new_blood_type in GLOB.regular_bloods)))
+				return FALSE
+			prefs.blood_type = new_blood_type
+			return TRUE
+
 		if("toggle_custom_blood_color")
 			prefs.custom_blood_color = !prefs.custom_blood_color
 			return TRUE
@@ -4027,6 +4157,15 @@
 		if("set_silicon_flavor_text")
 			return apply_text_edit("silicon_flavor_text", params["text"])
 
+		if("toggle_auto_borg_headshot")
+			var/new_value = !prefs.features["auto_borg_headshot"]
+			prefs.features["auto_borg_headshot"] = new_value
+			var/mob/living/silicon/robot/robot = usr
+			if(istype(robot) && robot.mind)
+				robot.mind.auto_borg_headshot = new_value
+				robot.profile?.update_static_data_for_all_viewers(ignore_cooldown = TRUE)
+			return TRUE
+
 		if("set_taste")
 			return apply_text_edit("taste", params["text"])
 
@@ -4084,6 +4223,14 @@
 
 		if("open_tattoo_manager")
 			open_tattoo_manager()
+			return TRUE
+
+		if("open_accessory_paint")
+			open_accessory_paint_editor(usr, params["part"])
+			return TRUE
+
+		if("open_marking_paint")
+			open_marking_paint_editor(usr, num_param(params["index"]))
 			return TRUE
 
 		if("marking_add")
@@ -4297,6 +4444,10 @@
 			slot_import()
 			return TRUE
 
+		if("slot_import_legacy")
+			slot_import_legacy()
+			return TRUE
+
 		if("slot_give")
 			slot_give()
 			return TRUE
@@ -4435,6 +4586,13 @@
 			prefs.open_hair_style_picker(usr, hair_tab)
 			return TRUE
 
+		if("open_hair_paint")
+			var/target = params["target"]
+			if(target != "hair" && target != "facial_hair")
+				return
+			open_hair_paint_editor(usr, target == "facial_hair")
+			return TRUE
+
 		if("set_limb")
 			set_limb_modification(params)
 			return TRUE
@@ -4454,7 +4612,10 @@
 			return TRUE
 
 		if("set_puddle_slime")
-			prefs.features["puddle_slime_fea"] = params["value"] ? TRUE : FALSE
+			if("value" in params)
+				prefs.features["puddle_slime_fea"] = params["value"] ? TRUE : FALSE
+			else
+				prefs.features["puddle_slime_fea"] = !prefs.features["puddle_slime_fea"]
 			preview_dirty = TRUE
 			return TRUE
 
@@ -4482,6 +4643,9 @@
 	var/max_index = is_naked_list ? MAX_HEADSHOTS_NAKED : MAX_HEADSHOTS
 	if(isnull(index) || index < 1 || index > max_index)
 		return
+	// Случайный персонаж приходит с пустыми списками без мест под картинки.
+	if(length(links) < max_index)
+		links.len = max_index
 
 	if(isnull(raw_link) || !length("[raw_link]"))
 		links[index] = null
@@ -4582,6 +4746,10 @@ GLOBAL_LIST_EMPTY(character_preview_backgrounds)
 /atom/movable/screen/map_view/character_setup_screen/display_to_client(client/show_to)
 	. = ..()
 	apply_native_camera()
+
+/atom/movable/screen/map_view/character_setup_screen/hide_from(mob/hide_from)
+	. = ..()
+	prepared_for_client = null
 
 /atom/movable/screen/map_view/character_setup_screen/proc/apply_native_camera()
 	if(registered_client)

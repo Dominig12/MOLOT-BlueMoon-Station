@@ -69,6 +69,9 @@ There are several things that need to be remembered:
 ///Была ли за время отсрочки хоть одна заявка на пересборку мутантных частей.
 /mob/living/carbon/human/var/pending_mutant_bodyparts_update = FALSE
 
+/// Масштаб роста, уже применённый к матрице спрайта.
+/mob/living/carbon/human/var/sprite_height_scale = 1
+
 //used when putting/removing clothes that hide certain mutant body parts to just update those and not update the whole body.
 /mob/living/carbon/human/proc/update_mutant_bodyparts(block_recursive_calls = FALSE)
 	if(defer_mutant_bodyparts_update)
@@ -79,11 +82,31 @@ There are several things that need to be remembered:
 
 /mob/living/carbon/human/update_body(update_genitals = FALSE, block_recursive_calls = FALSE)
 	if(!HAS_TRAIT(src, TRAIT_HUMAN_NO_RENDER))
+		update_sprite_height()
 		remove_overlay(BODY_LAYER)
 		dna?.species?.handle_body(src, block_recursive_calls)
 		..()
 		if(update_genitals)
 			update_genitals()
+
+/mob/living/carbon/human/proc/update_sprite_height()
+	var/preset = dna?.features?["character_height"]
+	var/list/height = istext(preset) ? GLOB.character_height_presets[preset] : null
+	var/height_scale = 1 + (height?["pixels"] || 0) / world.icon_size
+	if(height_scale == sprite_height_scale)
+		return
+
+	// Масштабируем по локальной оси Y вокруг низа тайла: ширина, поза и опора остаются прежними.
+	var/ratio = height_scale / sprite_height_scale
+	var/foot_shift = (ratio - 1) * world.icon_size / 2
+	var/matrix/pose = matrix(transform)
+	pose.c += pose.b * foot_shift
+	pose.f += pose.e * foot_shift
+	pose.b *= ratio
+	pose.e *= ratio
+	transform = pose
+	sprite_height_scale = height_scale
+	update_small_sprite()
 
 /mob/living/carbon/human/set_plane_offset(new_offset)
 	. = ..()
@@ -91,6 +114,29 @@ There are several things that need to be remembered:
 
 /mob/living/carbon/human/update_fire()
 	..((fire_stacks > 3) ? "Standing" : "Generic_mob_burning")
+
+/mob/living/carbon/human/update_inv_handcuffed()
+	var/bound = istype(handcuffed, /obj/item/restraints/handcuffs/armbinder)
+	if(arms_bound_behind_back != bound)
+		arms_bound_behind_back = bound
+		if(dna?.species && !HAS_TRAIT(src, TRAIT_HUMAN_NO_RENDER))
+			update_body_parts()
+			if(w_uniform)
+				update_inv_w_uniform()
+			if(w_shirt)
+				update_inv_w_shirt()
+			if(wear_suit)
+				update_inv_wear_suit()
+			if(gloves || bloody_hands)
+				update_inv_gloves()
+			if(wrists || bloody_hands)
+				update_inv_wrists()
+	return ..()
+
+/mob/living/carbon/human/proc/get_bound_arms_clothing_mask(existing_mask)
+	if(existing_mask)
+		return list(existing_mask, "armbinder_sleeves")
+	return "armbinder_sleeves"
 
 /* --------------------------------------- */
 //For legacy support.
@@ -217,6 +263,8 @@ There are several things that need to be remembered:
 			var/mutable_appearance/uniform_overlay
 
 			var/gendered = (dna?.species.sexes && dna.features["body_model"] == FEMALE) ? U.fitted : NO_FEMALE_UNIFORM
+			if(arms_bound_behind_back)
+				mask = get_bound_arms_clothing_mask(mask)
 			uniform_overlay = U.build_worn_icon( UNIFORM_LAYER, alt_worn, FALSE, gendered, target_overlay, variant_flag, FALSE, mask)
 
 			if(OFFSET_UNIFORM in dna.species.offset_features)
@@ -366,6 +414,8 @@ There are several things that need to be remembered:
 			var/mutable_appearance/underwear_overlay
 
 			var/gendered = (dna?.species.sexes && dna.features["body_model"] == FEMALE) ? U.fitted : NO_FEMALE_UNIFORM
+			if(arms_bound_behind_back)
+				mask = get_bound_arms_clothing_mask(mask)
 			underwear_overlay = U.build_worn_icon(SHIRT_LAYER, alt_worn, FALSE, gendered, null, variant_flag, FALSE, mask)
 
 			if(OFFSET_UNDERWEAR in dna.species.offset_features)
@@ -410,7 +460,7 @@ There are several things that need to be remembered:
 			var/atom/movable/screen/inventory/inv = hud_used.inv_slots[TOBITSHIFT(ITEM_SLOT_GLOVES) + 1]
 			inv.update_icon()
 
-		if(!gloves && bloody_hands)
+		if(!arms_bound_behind_back && !gloves && bloody_hands)
 			var/mutable_appearance/bloody_overlay = mutable_appearance('icons/effects/blood.dmi', "bloodyhands", -GLOVES_LAYER, color = blood_DNA_to_color(), blend_mode = blood_DNA_to_blend())
 			if(get_num_arms(FALSE) < 2)
 				if(has_left_hand(FALSE))
@@ -427,6 +477,8 @@ There are several things that need to be remembered:
 				if(hud_used.inventory_shown)
 					client.screen += gloves
 			update_observer_view(gloves,1)
+			if(arms_bound_behind_back)
+				return
 			var/species_icon = dna.species.species_worn_icon(dna.species.icon_hands, gloves.item_state || gloves.icon_state)
 			overlays_standing[GLOVES_LAYER] = gloves.build_worn_icon(default_layer = GLOVES_LAYER, default_icon_file = species_icon || 'icons/mob/clothing/hands.dmi', use_mob_overlay_icon = !species_icon)
 			gloves_overlay = overlays_standing[GLOVES_LAYER]
@@ -445,7 +497,7 @@ There are several things that need to be remembered:
 			var/atom/movable/screen/inventory/inv = hud_used.inv_slots[TOBITSHIFT(ITEM_SLOT_WRISTS) + 1]
 			inv.update_icon()
 
-		if(!wrists && bloody_hands)
+		if(!arms_bound_behind_back && !wrists && bloody_hands)
 			var/mutable_appearance/bloody_overlay = mutable_appearance('icons/effects/blood.dmi', "bloodyhands", -WRISTS_LAYER, color = blood_DNA_to_color())
 			if(get_num_arms(FALSE) < 2)
 				if(has_left_hand(FALSE))
@@ -462,6 +514,8 @@ There are several things that need to be remembered:
 				if(hud_used.inventory_shown)
 					client.screen += wrists
 			update_observer_view(wrists,1)
+			if(arms_bound_behind_back)
+				return
 			overlays_standing[WRISTS_LAYER] = wrists.build_worn_icon(default_layer = WRISTS_LAYER, default_icon_file = 'modular_sand/icons/mob/clothing/wrists.dmi')
 			wrists_overlay = overlays_standing[WRISTS_LAYER]
 			if(OFFSET_WRISTS in dna.species.offset_features)
@@ -798,7 +852,10 @@ There are several things that need to be remembered:
 						worn_icon = S.anthro_mob_worn_overlay || 'icons/mob/clothing/suit_digi.dmi'
 						variation_flag |= STYLE_DIGITIGRADE
 
-			overlays_standing[SUIT_LAYER] = S.build_worn_icon(SUIT_LAYER, worn_icon, FALSE, NO_FEMALE_UNIFORM, worn_state, variation_flag, FALSE, missing_naga_tail ? "taur_mask_naga" : null)
+			var/sleeve_mask = missing_naga_tail ? "taur_mask_naga" : null
+			if(arms_bound_behind_back)
+				sleeve_mask = get_bound_arms_clothing_mask(sleeve_mask)
+			overlays_standing[SUIT_LAYER] = S.build_worn_icon(SUIT_LAYER, worn_icon, FALSE, NO_FEMALE_UNIFORM, worn_state, variation_flag, FALSE, sleeve_mask)
 			var/mutable_appearance/suit_overlay = overlays_standing[SUIT_LAYER]
 			if(OFFSET_SUIT in dna.species.offset_features)
 				suit_overlay.pixel_x += dna.species.offset_features[OFFSET_SUIT][1]
@@ -1031,6 +1088,8 @@ use_mob_overlay_icon: if FALSE, it will always use the default_icon_file even if
 //produces a key based on the human's limbs
 /mob/living/carbon/human/generate_icon_render_key(plane_offset = LIMB_PLANE_OFFSET(src))
 	. = "[dna.species.mutant_bodyparts["limbs_id"]]"
+	if(arms_bound_behind_back)
+		. += "-arms-bound"
 	if(plane_offset)
 		. += "-floor[plane_offset]"
 	. += "[dna.features["color_scheme"]]"
@@ -1047,6 +1106,9 @@ use_mob_overlay_icon: if FALSE, it will always use the default_icon_file even if
 		. += "-not_coloured"
 
 	. += "-[dna.features["body_model"]]"
+	var/painted_markings = appearance_paint_marking_hashes(dna.features["mam_body_markings"])
+	if(painted_markings)
+		. += "-painted-markings=[painted_markings]"
 
 	var/is_taur = FALSE
 	if(dna.species.mutant_bodyparts["taur"])
@@ -1072,7 +1134,7 @@ use_mob_overlay_icon: if FALSE, it will always use the default_icon_file even if
 		if(BP.dmg_overlay_type)
 			. += "-[BP.dmg_overlay_type]"
 		if(BP.body_markings_list?.len)
-			. += "-[safe_json_encode(BP.body_markings_list)]"
+			. += "-[BP.body_markings_render_key()]"
 		// Импланты рисуются на конечности: без них тело с трубкой и без неё делили одну запись кэша
 		for(var/datum/bodypart_overlay/overlay as anything in BP.bodypart_overlays)
 			for(var/extra_key in overlay.icon_render_key(BP))

@@ -17,6 +17,9 @@
 		"Hypnosis Expert",
 		"Hypnotherapist",
 		"Hypnotist",
+		"Paw-Licking Psychologist",
+		"Paw-Slut Psychologist",
+		"Paw Slave Psychologist",
 		"Psychiatrist",
 		"Psycho-Slut",
 		"Psychotherapist",
@@ -25,7 +28,6 @@
 		"Sex Therapist",
 		"Sexual Advisor",
 		"The Rapist",
-		"Therapist",
 		"Trust Service Specialist"
 		)
 

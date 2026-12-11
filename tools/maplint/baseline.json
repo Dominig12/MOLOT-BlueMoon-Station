@@ -413,35 +413,12 @@
 			"/obj/structure/barricade/wooden": 1
 		}
 	},
-	"_maps/RandomZLevels/away_mission/ihategordon.dmm": {
-		"barricade_stacking": {
-			"/obj/structure/barricade/wooden": 27
-		},
-		"multiple_closets": {
-			"/obj/structure/closet/crate/large": 2
-		},
-		"multiple_lattice": {
-			"/obj/structure/lattice": 2
-		},
-		"multiple_machinery": {
-			"/obj/machinery/door/poddoor": 2
-		},
+	"_maps/RandomZLevels/away_mission/ihategordonupd.dmm": {
 		"multiple_tables": {
-			"/obj/structure/table/reinforced": 4
-		},
-		"multiple_turf": {
-			"/turf/closed/mineral/mesarock": 1,
-			"/turf/open/floor/plating/cobblestone": 1
-		},
-		"multiple_windows": {
-			"/obj/structure/window/reinforced/spawner/north": 2
+			"/obj/structure/table/reinforced": 2
 		},
 		"wall_stacking": {
-			"/turf/closed/mineral/mesarock": 3,
-			"/turf/closed/wall/r_wall": 2
-		},
-		"window_spawner": {
-			"/obj/effect/spawner/structure/window/plasma/reinforced": 4
+			"/turf/closed/wall/r_wall": 1
 		}
 	},
 	"_maps/RandomZLevels/away_mission/jungleresort.dmm": {
@@ -741,15 +718,9 @@
 	},
 	"_maps/map_files/Deltastation/DeltaStation2.dmm": {
 		"barricade_stacking": {
-			"/obj/structure/barricade/wooden": 38
-		},
-		"multiple_lattice": {
-			"/obj/structure/lattice": 9,
-			"/obj/structure/lattice/catwalk": 1
+			"/obj/structure/barricade/wooden": 37
 		},
 		"multiple_tables": {
-			"/obj/structure/table": 2,
-			"/obj/structure/table/glass": 2,
 			"/obj/structure/table/wood": 2
 		},
 		"multiple_windows": {
@@ -759,9 +730,6 @@
 			"/obj/machinery/smartfridge": 2,
 			"/obj/machinery/smartfridge/chemistry/preloaded": 2,
 			"/obj/machinery/smartfridge/organ/preloaded": 1
-		},
-		"wall_stacking": {
-			"/turf/closed/wall": 1
 		}
 	},
 	"_maps/map_files/FestiveBall/FestiveStation.dmm": {
@@ -797,32 +765,6 @@
 			"/obj/machinery/atmospherics/pipe/simple/supply/hidden/layer4": 2
 		}
 	},
-	"_maps/map_files/LambdaStation/lambda.dmm": {
-		"barricade_stacking": {
-			"/obj/structure/barricade/wooden": 2
-		},
-		"multiple_lattice": {
-			"/obj/structure/lattice": 4
-		},
-		"multiple_machinery": {
-			"/obj/machinery/iv_drip": 2
-		},
-		"multiple_turf": {
-			"/turf/open/floor/plating": 10
-		},
-		"smartfridges_in_walls": {
-			"/obj/machinery/smartfridge/chemistry/preloaded": 2,
-			"/obj/machinery/smartfridge/chemistry/virology": 1,
-			"/obj/machinery/smartfridge/drinks": 1,
-			"/obj/machinery/smartfridge/food": 1
-		},
-		"wall_stacking": {
-			"/turf/closed/indestructible/riveted": 1,
-			"/turf/closed/mineral": 2,
-			"/turf/closed/wall": 8,
-			"/turf/closed/wall/r_wall": 27
-		}
-	},
 	"_maps/map_files/MetaStation/MetaStation.dmm": {
 		"barricade_stacking": {
 			"/obj/structure/barricade/wooden": 15
@@ -851,42 +793,8 @@
 			"/obj/machinery/smartfridge/organ/preloaded": 1
 		},
 		"wall_stacking": {
-			"/turf/closed/wall": 4,
+			"/turf/closed/wall": 1,
 			"/turf/closed/wall/r_wall": 107
-		}
-	},
-	"_maps/map_files/Mining/Lavaland.dmm": {
-		"disposals_without_trunks": {
-			"/obj/machinery/disposal/bin": 1
-		},
-		"grille_stacking": {
-			"/obj/structure/grille": 3
-		},
-		"multiple_lattice": {
-			"/obj/structure/lattice": 48,
-			"/obj/structure/lattice/catwalk": 12
-		},
-		"multiple_machinery": {
-			"/obj/machinery/door/poddoor/preopen": 6,
-			"/obj/machinery/light": 2
-		},
-		"multiple_tables": {
-			"/obj/structure/table/reinforced/brass": 2
-		},
-		"multiple_unary_components": {
-			"/obj/machinery/atmospherics/components/unary/vent_pump/on": 1,
-			"/obj/machinery/atmospherics/components/unary/vent_scrubber/on/layer4": 1
-		},
-		"multiple_windows": {
-			"/obj/structure/window/reinforced/survival_pod": 6
-		},
-		"wall_stacking": {
-			"/turf/closed/mineral/random/high_chance/volcanic": 1,
-			"/turf/closed/wall": 16,
-			"/turf/closed/wall/mineral/plastitanium": 1
-		},
-		"window_spawner": {
-			"/obj/effect/spawner/structure/window/plastitanium": 2
 		}
 	},
 	"_maps/map_files/NebulaStation/NebulaStation.dmm": {

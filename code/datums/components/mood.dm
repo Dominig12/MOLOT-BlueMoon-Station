@@ -213,26 +213,30 @@
 		sanity = amount
 
 	var/old_sanity_level = sanity_level
+	var/mood_vignette = master?.client?.prefs.mood_vignette
+	if(HAS_TRAIT(master, TRAIT_DEPRESSION))
+		mood_vignette = TRUE
+
 	switch(sanity)
 		if(-INFINITY to SANITY_CRAZY)
 			setInsanityEffect(MAJOR_INSANITY_PEN)
 			master.add_movespeed_modifier(/datum/movespeed_modifier/sanity/insane)
 			master.add_actionspeed_modifier(/datum/actionspeed_modifier/low_sanity)
-			if(master?.client?.prefs.mood_vignette)
+			if(mood_vignette)
 				master.overlay_fullscreen("depression", /atom/movable/screen/fullscreen/scaled/depression, 3)
 			sanity_level = 6
 		if(SANITY_CRAZY to SANITY_UNSTABLE)
 			setInsanityEffect(MINOR_INSANITY_PEN)
 			master.add_movespeed_modifier(/datum/movespeed_modifier/sanity/crazy)
 			master.add_actionspeed_modifier(/datum/actionspeed_modifier/low_sanity)
-			if(master?.client?.prefs.mood_vignette)
+			if(mood_vignette)
 				master.overlay_fullscreen("depression", /atom/movable/screen/fullscreen/scaled/depression, 2)
 			sanity_level = 5
 		if(SANITY_UNSTABLE to SANITY_DISTURBED)
 			setInsanityEffect(SLIGHT_INSANITY_PEN)
 			master.add_movespeed_modifier(/datum/movespeed_modifier/sanity/disturbed)
 			master.add_actionspeed_modifier(/datum/actionspeed_modifier/low_sanity)
-			if(master?.client?.prefs.mood_vignette)
+			if(mood_vignette)
 				master.overlay_fullscreen("depression", /atom/movable/screen/fullscreen/scaled/depression, 1)
 			sanity_level = 4
 		if(SANITY_DISTURBED to SANITY_NEUTRAL)
@@ -386,6 +390,11 @@
 		HandleCharge(L)
 	if(HAS_TRAIT(L, TRAIT_NOHUNGER))
 		return FALSE //no mood events for nutrition
+	if(isrobotic(L) && ishuman(L))
+		var/mob/living/carbon/human/H = L
+		if(H.synth_battery && !QDELETED(H.synth_battery))
+			HandleSynthCharge(H)
+			return
 	switch(L.nutrition)
 		if(NUTRITION_LEVEL_FULL to INFINITY)
 			if(!(HAS_TRAIT(L, TRAIT_INCUBUS) || HAS_TRAIT(L, TRAIT_SUCCUBUS)))
@@ -416,6 +425,19 @@
 			add_event(null, "thirst", /datum/mood_event/thirsty)
 		if(0 to THIRST_LEVEL_PARCHED)
 			add_event(null, "thirst", /datum/mood_event/dehydrated)
+
+/// Настроение синтетика привязано к проценту заряда батареи и использует те же пороги,
+/// что и диагностика HUD: низкий заряд до 20%, средний до 60%, высокий выше.
+/datum/component/mood/proc/HandleSynthCharge(mob/living/carbon/human/H)
+	switch(H.synth_battery.percent())
+		if(0 to 20)
+			add_event(null, "nutrition", /datum/mood_event/starving)
+		if(20 to 60)
+			clear_event(null, "nutrition")
+		if(100 to INFINITY)
+			add_event(null, "nutrition", /datum/mood_event/wellfed)
+		else
+			add_event(null, "nutrition", /datum/mood_event/fed)
 
 /datum/component/mood/proc/HandleCharge(mob/living/carbon/human/H)
 	var/datum/species/ethereal/E = H.dna.species

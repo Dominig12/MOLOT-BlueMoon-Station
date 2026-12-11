@@ -121,8 +121,8 @@
 
 	to_chat(usr, t)
 
-/mob/proc/get_photo_description(obj/item/camera/camera)
-	return "a ... thing?"
+/mob/proc/get_photo_description(see_ghosts)
+	return "На снимке видно что-то непонятное."
 
 /mob/proc/show_message(msg, type, alt_msg, alt_type)//Message, type of message (1 or 2), alternative message, alt message type (1 or 2)
 	if(audiovisual_redirect)
@@ -852,7 +852,7 @@ GLOBAL_VAR_INIT(exploit_warn_spam_prevention, 0)
 	var/datum/component/two_handed/comp = held_item.GetComponent(/datum/component/two_handed)
 	if(comp)
 		if(comp.require_twohands && !calculate_emply_hand_slots())
-			to_chat(src, "<span class='warning'>Your other hand is too busy holding [held_item].</span>")
+			to_chat(src, "<span class='warning'>Вторая рука слишком занята, удерживая [held_item].</span>")
 			return FALSE
 	return TRUE
 
@@ -892,7 +892,8 @@ GLOBAL_VAR_INIT(exploit_warn_spam_prevention, 0)
 	if(client)
 		client << output(null, "statbrowser:check_spells")
 
-/mob/proc/anti_magic_check(magic = TRUE, holy = FALSE, tinfoil = FALSE, chargecost = 1, self = FALSE)
+/// Проба защиты: по умолчанию не тратит заряды. Удар, который должен их тратить, зовёт check_magic_resistance().
+/mob/proc/anti_magic_check(magic = TRUE, holy = FALSE, tinfoil = FALSE, chargecost = 0, self = FALSE)
 	return check_magic_resistance(magic, holy, tinfoil, chargecost, self)
 
 /mob/proc/check_magic_resistance(magic = TRUE, holy = FALSE, tinfoil = FALSE, chargecost = 1, self = FALSE)
@@ -996,9 +997,9 @@ GLOBAL_VAR_INIT(exploit_warn_spam_prevention, 0)
 //This will update a mob's name, real_name, mind.name, GLOB.data_core records, pda, id and traitor text
 //Calling this proc without an oldname will only update the mob and skip updating the pda, id and records ~Carn
 /mob/proc/fully_replace_character_name(oldname,newname)
-	log_message("[src] name changed from [oldname] to [newname]", LOG_OWNERSHIP)
-	if(!newname)
+	if(!istext(newname) || !length(newname) || findtext(newname, "<") || findtext(newname, ">"))
 		return FALSE
+	log_message("[src] name changed from [oldname] to [newname]", LOG_OWNERSHIP)
 	real_name = newname
 	name = newname
 	if(mind)
@@ -1241,6 +1242,8 @@ GLOBAL_VAR_INIT(exploit_warn_spam_prevention, 0)
 /// Gets the combined speed modification of all worn items
 /// Except base mob type doesnt really wear items
 /mob/proc/equipped_speed_mods()
+	if(HAS_TRAIT(src, TRAIT_HERETIC_HAMMER_HEFT))
+		return
 	for(var/obj/item/I in held_items)
 		if(I.item_flags & SLOWS_WHILE_IN_HAND)
 			. += I.slowdown

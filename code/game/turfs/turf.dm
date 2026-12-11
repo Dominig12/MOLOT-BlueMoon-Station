@@ -47,6 +47,8 @@ GLOBAL_LIST_EMPTY(station_turfs)
 	///get_hearers_in_view(); живёт только внутри одного вызова
 	var/mob/oranges_ear/assigned_oranges_ear
 
+	var/rcd_memory
+
 /turf/vv_edit_var(var_name, new_value)
 	var/static/list/banned_edits = list("x", "y", "z")
 	if(var_name in banned_edits)
@@ -143,6 +145,9 @@ GLOBAL_LIST_EMPTY(station_turfs)
 		decal.HandleTurfChange(T)
 	for(var/obj/structure/transport/linear/transport_module in src)
 		transport_module.HandleTurfChange(T)
+	if(!(turf_flags & TURF_INTACT) && isopenturf(src))
+		for(var/mob/living/simple_animal/hostile/floor_cluwne/cluwne in src)
+			cluwne.expose_on_uncovered_floor(src)
 
 /turf/Destroy(force)
 	. = QDEL_HINT_IWILLGC
@@ -218,14 +223,21 @@ GLOBAL_LIST_EMPTY(station_turfs)
  * * source_atom - If this is not null, will check whether any contents on the turf can block this atom specifically. Also ignores itself on the turf.
  * * ignore_atoms - Check will ignore any atoms in this list. Useful to prevent an atom from blocking itself on the turf.
  */
-/turf/proc/is_blocked_turf(exclude_mobs = FALSE, source_atom = null, list/ignore_atoms)
+/turf/proc/is_blocked_turf(exclude_mobs = FALSE, source_atom = null, list/ignore_atoms, type_list = FALSE)
 	if(density)
 		return TRUE
 
 	for(var/atom/movable/movable_content as anything in contents)
-		// We don't want to block ourselves or consider any ignored atoms.
-		if((movable_content == source_atom) || (movable_content in ignore_atoms))
+		// We don't want to block ourselves
+		if((movable_content == source_atom))
 			continue
+		// don't consider ignored atoms or their types
+		if(length(ignore_atoms))
+			if(!type_list && (movable_content in ignore_atoms))
+				continue
+			else if(type_list && is_type_in_list(movable_content, ignore_atoms))
+				continue
+
 		// If the thing is dense AND we're including mobs or the thing isn't a mob AND if there's a source atom and
 		// it cannot pass through the thing on the turf,  we consider the turf blocked.
 		if(movable_content.density && (!exclude_mobs || !ismob(movable_content)))
@@ -803,3 +815,93 @@ GLOBAL_LIST_EMPTY(station_turfs)
 /// Returns adjacent turfs in cardinal directions that are reachable via atmos
 /turf/proc/reachableAdjacentAtmosTurfs()
 	return atmos_adjacent_turfs
+
+/turf/closed/indestructible/fakedoor/engineering
+	icon = 'icons/obj/doors/airlocks/station/engineering.dmi'
+
+/turf/closed/indestructible/fakedoor/glass_airlock
+	icon = 'icons/obj/doors/airlocks/external/external.dmi'
+	opacity = FALSE
+
+/turf/closed/indestructible/fakedoor/maintenance
+	icon = 'icons/obj/doors/airlocks/hatch/maintenance.dmi'
+
+/turf/closed/indestructible/reinforced
+	parent_type = /turf/closed/indestructible/wall
+	name = "reinforced wall"
+	desc = "Огромный кусок усиленного металла, разделяющий помещения. Практически неуязвим для обычных методов разрушения."
+	icon = 'icons/turf/walls/reinforced_wall.dmi'
+	icon_state = "r_wall"
+	canSmoothWith = list(
+		/obj/structure/falsewall,
+		/turf/closed/wall,
+		/turf/closed/wall/r_wall,
+		/turf/closed/indestructible/wall,
+		/turf/closed/indestructible/reinforced,
+	)
+
+/turf/closed/wall/heretic_rust
+	icon = 'icons/turf/walls/rusty_wall.dmi'
+	icon_state = "wall"
+
+/turf/open/floor/holofloor/beach/coast
+
+/turf/open/floor/plating/heretic_rust
+	icon_state = "plating_rust"
+
+/turf/open/floor/wood/large
+
+/turf/open/indestructible/dark
+	icon_state = "darkfull"
+
+/turf/open/indestructible/honk
+	name = "bananium floor"
+	icon_state = "bananium"
+	footstep = null
+	barefootstep = null
+	clawfootstep = null
+	heavyfootstep = null
+	var/clown_step_sound = 'sound/effects/clownstep1.ogg'
+
+/turf/open/indestructible/honk/Initialize(mapload)
+	. = ..()
+	AddComponent(/datum/component/slippery, 80)
+
+/turf/open/indestructible/honk/Entered(atom/movable/arrived, atom/old_loc, list/atom/old_locs)
+	. = ..()
+	if(ismob(arrived))
+		playsound(src, clown_step_sound, 50, TRUE)
+
+/turf/open/indestructible/light
+	icon_state = "light_on-1"
+	light_range = 3
+	light_color = LIGHT_COLOR_CYAN
+	light_on = TRUE
+
+/turf/open/indestructible/meat
+	icon_state = "darkfull"
+	color = "#7a2f2f"
+	footstep = FOOTSTEP_MEAT
+	barefootstep = FOOTSTEP_MEAT
+	clawfootstep = FOOTSTEP_MEAT
+	heavyfootstep = FOOTSTEP_MEAT
+	initial_gas_mix = OPENTURF_DEFAULT_ATMOS
+	baseturfs = /turf/open/indestructible/meat
+
+/turf/open/indestructible/permalube
+	parent_type = /turf/open/indestructible/honk
+
+/turf/open/indestructible/white
+	icon_state = "white"
+
+/turf/open/space/basic
+
+/turf/open/water/beach
+	name = "beach water"
+	desc = "Заходите, здесь здорово!"
+	icon = 'modular_bluemoon/icons/turf/floors/beach.dmi'
+	icon_state = "water"
+	base_icon_state = "water"
+	initial_gas_mix = OPENTURF_DEFAULT_ATMOS
+	planetary_atmos = FALSE
+	baseturfs = /turf/open/water/beach

@@ -49,8 +49,8 @@
 		var/mob/living/carbon/C = L
 		var/blood_id = C.get_blood_id()
 		if((HAS_TRAIT(C, TRAIT_NOMARROW) || blood_id == /datum/reagent/blood || blood_id == /datum/reagent/blood/jellyblood) && (method == INJECT || (method == INGEST && C.dna && C.dna.species && (DRINKSBLOOD in C.dna.species.species_traits))))
-			C.adjust_integration_blood(round(reac_volume, 0.1))
-			// we don't care about bloodtype here, we're just refilling the mob
+			if(method != INJECT || can_integrate_transfused_blood(data?["blood_type"], C.dna?.blood_type))
+				C.adjust_integration_blood(round(reac_volume, 0.1))
 
 	if(reac_volume >= 10 && istype(L) && (method != INJECT && method != INGEST))
 		L.add_blood_DNA(list(data["blood_DNA"] = data["blood_type"]))
@@ -115,11 +115,6 @@
 			name = "Insect Blood"
 			taste_description = "grease"
 			pH = 7.25
-
-		if(data["blood_type"] == "L")
-			name = "Lizard Blood"
-			taste_description = "something spicy"
-			pH = 6.85
 
 /datum/reagent/blood/on_merge(list/mix_data)
 	if(data && mix_data)
@@ -656,6 +651,11 @@
 	boiling_point = 330
 	var/lube_kind = TURF_WET_LUBE ///What kind of slipperiness gets added to turfs.
 	var/min_turf_volume = 1
+
+/datum/reagent/lube/used_on_fish(obj/item/fish/fish)
+	ADD_TRAIT(fish, TRAIT_FISH_FED_LUBE, type)
+	addtimer(CALLBACK(fish, TYPE_PROC_REF(/obj/item/fish, clear_fed_lube), type), fish.feeding_frequency, TIMER_UNIQUE|TIMER_OVERRIDE)
+	return TRUE
 
 /datum/reagent/lube/reaction_turf(turf/open/T, reac_volume)
 	..()
@@ -1463,7 +1463,8 @@
 	for(var/mob/living/simple_animal/slime/M in T)
 		M.adjustToxLoss(rand(5,10))
 
-	if(T.liquids && !T.liquids.immutable)
+	// Вода бассейна - не разлив: пена ивента и уборщик её не смывают.
+	if(T.liquids && !T.liquids.immutable && !istype(T, /turf/open/pool))
 		T.liquids.liquid_simple_delete_flat(max(2, reac_volume) * 0.5 * max(LIQUID_ANKLES_LEVEL_HEIGHT * ONE_LIQUIDS_HEIGHT, T.liquids.total_reagents * 0.5))
 
 // Мягкая пена аварийной очистки станции: ивент моет грязь и кровь, но не уносит
@@ -2202,6 +2203,14 @@
 	color = "#e6e6e6"
 	boiling_point = 329.2
 
+/datum/reagent/acetone/reaction_mob(mob/living/M, method=TOUCH, reac_volume, show_message = 1, touch_protection = 0, affected_bodypart = 0)
+	. = ..()
+	if(method != TOUCH || reac_volume < NAIL_POLISH_ACETONE_VOLUME || !ishuman(M))
+		return
+	var/mob/living/carbon/human/H = M
+	if(H.get_num_arms(FALSE) && !H.nail_polish_hands_covered() && H.remove_nail_polish())
+		to_chat(H, span_notice("Ацетон растворяет лак на ваших ногтях."))
+
 /datum/reagent/acetone/define_gas()
 	var/datum/gas/G = ..()
 	G.fire_burn_rate = 1 / 4
@@ -2765,7 +2774,7 @@
 		var/datum/dna/new_dna = data["desired_dna"]
 		new_dna.transfer_identity(C, TRUE)
 		C.real_name = new_dna.real_name
-		C.updateappearance(mutcolor_update = TRUE)
+		C.updateappearance(mutcolor_update = TRUE, restore_hair_paint = TRUE)
 		C.domutcheck()
 	..()
 
@@ -2773,7 +2782,7 @@
 	if(original_dna)
 		original_dna.transfer_identity(C, TRUE)
 		C.real_name = original_dna.real_name
-		C.updateappearance(mutcolor_update = TRUE)
+		C.updateappearance(mutcolor_update = TRUE, restore_hair_paint = TRUE)
 		C.domutcheck()
 	..()
 

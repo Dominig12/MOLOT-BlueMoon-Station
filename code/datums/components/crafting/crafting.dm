@@ -53,6 +53,7 @@
 					CAT_MEAT,
 					CAT_MEXICAN,
 					CAT_MISCFOOD,
+					CAT_MOTH,
 					CAT_PASTRY,
 					CAT_PIE,
 					CAT_PIZZA,
@@ -205,6 +206,11 @@
 /datum/component/personal_crafting/proc/construct_item(atom/a, datum/crafting_recipe/R)
 	if(!ispath(R?.result))
 		return ", invalid recipe."
+	var/datum/crafting_recipe/food/food_recipe = R
+	if(istype(food_recipe) && food_recipe.cooking_method && !ispath(R.result, /obj/item/reagent_containers/food/snacks))
+		return ", invalid food recipe."
+	if(istype(food_recipe) && food_recipe.cooking_method == COOK_STOVE && ismob(a))
+		return ", это блюдо готовят в кастрюле на плите."
 	var/list/contents = get_surroundings(a)
 	var/send_feedback = 1
 	if(check_contents(a, R, contents))
@@ -217,14 +223,44 @@
 				return ", missing component."
 			if(!check_tools(a, R, contents))
 				return ", missing tool."
+			if(istype(food_recipe) && food_recipe.cooking_method)
+				return construct_cooking_item(a, food_recipe)
 			var/list/parts = del_reqs(R, a)
+			// del_reqs returns null when it couldn't actually consume every requirement.
+			// Never spawn the result in that case, otherwise ingredients are duplicated.
+			if(isnull(parts))
+				return ", missing component."
 			var/atom/movable/I = new R.result (get_turf(a.loc))
 			I.CheckParts(parts, R)
+			if(isitem(I) && IS_EDIBLE(I) && ismob(a))
+				var/mob/crafter = a
+				var/obj/item/dish = I
+				if(crafter.mind)
+					ADD_TRAIT(dish, TRAIT_FOOD_CHEF_MADE, REF(crafter.mind))
+					dish.econ_complexity = length(R.reqs)
 			if(send_feedback)
 				SSblackbox.record_feedback("tally", "object_crafted", 1, I.type)
 			return I //Send the item back to whatever called this proc so it can handle whatever it wants to do with the new item
 		return ", missing tool."
 	return ", missing component."
+
+/datum/component/personal_crafting/proc/construct_cooking_item(atom/cook, datum/crafting_recipe/food/recipe)
+	var/list/items = get_environment(cook)
+	var/list/datum/reagents/liquids = list()
+	for(var/obj/item/reagent_containers/container in items)
+		if(container.is_drainable() && container.reagents)
+			liquids += container.reagents
+	var/list/plan = recipe.plan_cooking(cook, items, liquids)
+	if(!plan)
+		return ", missing component."
+	var/atom/location = get_turf(cook)
+	var/list/ingredients = recipe.take_cooking_ingredients(plan, location)
+	if(!ismob(cook)) // The cooking crafter already provides the heat.
+		return recipe.finish_cooking(location, ingredients)
+	var/mob/crafter = cook
+	var/obj/item/cooking_preparation/preparation = new(location, recipe, crafter)
+	preparation.CheckParts(ingredients, recipe)
+	return preparation
 
 /*Del reqs works like this:
 
@@ -267,7 +303,7 @@
 				while(amt > 0)
 					var/obj/item/reagent_containers/RC = locate() in surroundings
 					if(!RC)
-						return
+						return null
 					if(!RC.reagents)
 						surroundings -= RC
 						continue
@@ -300,6 +336,8 @@
 				var/obj/item/stack/SD
 				while(amt > 0)
 					S = locate(A) in surroundings
+					if(!S)
+						return null
 					if(S.amount >= amt)
 						if(!locate(S.type) in Deletion)
 							SD = new S.type()
@@ -321,6 +359,8 @@
 				var/atom/movable/I
 				while(amt > 0)
 					I = locate(A) in surroundings
+					if(!I)
+						return null
 					Deletion += I
 					surroundings -= I
 					amt--
@@ -407,6 +447,9 @@
 			if(!matched)
 				continue	// No matches by name or ingridients
 
+			var/datum/crafting_recipe/food/food_recipe = R
+			if(istype(food_recipe) && food_recipe.cooking_method == COOK_STOVE)
+				continue
 			if(check_contents(user, R, surroundings))
 				craftability["[REF(R)]"] = TRUE
 				if(check_tools(user, R, surroundings))
@@ -426,6 +469,9 @@
 			if((R.category != cur_category) || (R.subcategory != cur_subcategory))
 				continue
 
+			var/datum/crafting_recipe/food/food_recipe = R
+			if(istype(food_recipe) && food_recipe.cooking_method == COOK_STOVE)
+				continue
 			if(check_contents(user, R, surroundings))
 				craftability["[REF(R)]"] = TRUE
 				if(check_tools(user, R, surroundings))
@@ -495,7 +541,10 @@
 					user.put_in_hands(result)
 				else
 					result.forceMove(user.drop_location())
-				to_chat(user, "<span class='notice'>[TR.name] constructed.</span>")
+				if(istype(result, /obj/item/cooking_preparation))
+					to_chat(user, span_notice("Вы собрали заготовку: [TR.name]."))
+				else
+					to_chat(user, span_notice("Вы создали: [TR.name]."))
 
 				if (istype(result, /obj/item/grenade/iedcasing) || istype(result, /obj/item/reagent_containers/food/drinks/bottle/molotov))
 					var/client/client = user.client
@@ -595,6 +644,13 @@
 	data["subcategory"] = R.subcategory
 	data["complexity"] = R.complexity
 	data["mass_craftable"] = R.mass_craftable
+	var/datum/crafting_recipe/food/food_recipe = R
+	if(istype(food_recipe) && ispath(R.result, /obj/item/reagent_containers/food/snacks))
+		var/obj/item/reagent_containers/food/snacks/dish = R.result
+		var/direct_method = raw_food_heat_method(R.result, initial(dish.cooked_type))
+		data["cooking"] = cooking_method_instructions(food_recipe.cooking_method || direct_method, direct = !food_recipe.cooking_method)
+		data["cooking_preparation"] = food_recipe.cooking_method && food_recipe.cooking_method != COOK_STOVE
+		data["cooking_station_only"] = food_recipe.cooking_method == COOK_STOVE
 	if(R.result)
 		data["icon"] = sheet.icon_class_name(crafting_sprite_id(R.result))
 	var/req_text = ""

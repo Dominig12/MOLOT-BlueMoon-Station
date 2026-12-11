@@ -129,7 +129,7 @@
  * спящем диалоге (радиальное меню свармера): пока один гост выбирает, второй успевает
  * переписать общий вар спавнера, и первый спавнил "объект типа null".
  */
-/obj/effect/mob_spawn/proc/create(ckey, name, load_character, spawn_type)
+/obj/effect/mob_spawn/proc/create(ckey, name, load_character, spawn_type, skip_appearance = FALSE)
 	if(QDELETED(src))
 		return
 	var/mob_path = spawn_type || mob_type
@@ -205,7 +205,7 @@
 					SSjob.post_equip_loadout(null, H)
 				H.load_client_quirks(H.client) // Грузим квирки после лодаута, если он есть, из-за квирка семейная реликвия
 		// BLUEMOON ADD START - загрузка татуировок для гост-ролей без загрузки внешности
-		else if(ishuman(M) && can_load_appearance)
+		else if(ishuman(M) && can_load_appearance && !skip_appearance)
 			var/mob/living/carbon/human/H = M
 			if(H.client?.prefs)
 				H.client.prefs.apply_tattoos_to_human(H)
@@ -311,13 +311,14 @@
 /obj/effect/mob_spawn/human/handlebank(mob/living/carbon/human/owner, starting_money = 0)
 	var/datum/bank_account/offstation_bank_account = new(owner.real_name)
 	offstation_bank_account.offstation = TRUE
+	offstation_bank_account.bind_owner(owner)
 	owner.account_id = offstation_bank_account.account_id
 	owner.add_memory("Номер вашего банковского аккаунта - [owner.account_id].")
 	if(owner.wear_id)
 		var/obj/item/card/id/id_card = owner.wear_id
 		id_card.registered_account = offstation_bank_account
 	if(starting_money > 0)
-		offstation_bank_account.account_balance = starting_money
+		offstation_bank_account.credit(starting_money, ECON_STARTING_FUNDS)
 
 // BLUEMOON ADD END
 
