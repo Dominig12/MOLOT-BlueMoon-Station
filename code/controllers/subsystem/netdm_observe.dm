@@ -19,13 +19,15 @@
 /datum/netdm_integration/proc/tick()
 	return
 
+/datum/netdm_integration/proc/state()
+	return null
+
 SUBSYSTEM_DEF(netdm_observe)
 	name = "netDM Network"
 	wait = 1
 	// Not a background subsystem: service deliveries have a latency budget, and a background
 	// subsystem waited up to 4.7 s for leftover tick time. Every fire is bounded by the tick check.
 	priority = FIRE_PRIORITY_DEFAULT
-	flags = SS_NO_FIRE
 	runlevels = RUNLEVEL_LOBBY | RUNLEVELS_DEFAULT
 
 	var/datum/netdm_bridge/v1/staged/bridge
@@ -59,7 +61,7 @@ SUBSYSTEM_DEF(netdm_observe)
 	var/list/netdm_incidents = list()
 	/// P13: the last life poll projected to node -> agent count, so the physical APC panel can show it.
 	var/list/netdm_life_nodes = list()
-	/// P13: the network population was seeded once for this round when NETDM_NET_LIFE is enabled.
+	/// The network population was seeded for the current transport session.
 	var/life_seeded = FALSE
 	/// P13: the one-time note that the service lane was not ready for the seeding yet.
 	var/life_waiting = FALSE
@@ -120,20 +122,10 @@ SUBSYSTEM_DEF(netdm_observe)
 	var/datum/netdm_service_lane/services
 	/// NETRUN device adapter: turns accepted services into digital hosts of the game layer.
 	var/datum/netrun_adapter/netrun
-	/// Feature adapters run in registration order for both session resets and processing.
+	/// Round providers indexed by their concrete type.
 	var/list/integrations = list()
-	/// atmos.telemetry: sensor reports published as services and delivered to subscribed consoles.
-	var/datum/netdm_telemetry_shadow/telemetry
-	/// research.server: R&D servers keep their storage in the Host ledger and consoles buy over the network.
-	var/datum/netdm_research_shadow/research
-	/// pda.messenger: PDA messages are addressed network deliveries through message servers (P7).
-	var/datum/netdm_messenger_shadow/messenger
-	/// Radio speech: telecomms receivers are reached over the network, the broadcast stays subspace (P8).
-	var/datum/netdm_radio_shadow/radio
-	/// Buttons and doors: each press becomes set_state commands to its doors (P9.1).
-	var/datum/netdm_door_shadow/doors
-	/// network.diagnostics: a multitool asks an APC's network module about its own ports.
-	var/datum/netdm_diagnostics/diagnostics
+	var/next_bridge_retry = 0
+	var/bridge_start_error
 	/// Fires that took more than NETDM_SLOW_FIRE percent of a tick; one is logged per 10 seconds.
 	var/slow_fires = 0
 	/// Longest real time between two fires since the last report: a starved subsystem delays deliveries.
@@ -142,61 +134,44 @@ SUBSYSTEM_DEF(netdm_observe)
 	var/next_slow_fire_log = 0
 
 /datum/controller/subsystem/netdm_observe/PreInit()
-	// v1 is the supported game transport. No independent Shadow/Observe feature switch.
-	if(world.GetConfig("env", "NETDM_IPC_MODE") == "v1")
-		flags &= ~SS_NO_FIRE
-		// Devices declare their services while atoms initialize, before this subsystem does.
-		services = new
-		netrun = new
-		integrations.Cut()
-		telemetry = new
-		register_integration(telemetry)
-		research = new
-		register_integration(research)
-		messenger = new
-		register_integration(messenger)
-		radio = new
-		register_integration(radio)
-		doors = new
-		register_integration(doors)
-		diagnostics = new
-		register_integration(diagnostics)
-		register_integration(new /datum/netdm_integration/camera_access)
+	services = new
+	netrun = new
+	for(var/integration_type in subtypesof(/datum/netdm_integration))
+		var/datum/netdm_integration/integration = new integration_type
+		integrations[integration_type] = integration
+		integration.setup(services)
 
-/datum/controller/subsystem/netdm_observe/proc/register_integration(datum/netdm_integration/integration)
-	integrations += integration
-	integration.setup(services)
+/datum/controller/subsystem/netdm_observe/proc/integration(integration_type)
+	return integrations[integration_type]
 
 /datum/controller/subsystem/netdm_observe/Initialize(start_timeofday)
-	if(flags & SS_NO_FIRE)
-		return ..()
 	shutdown_marker = world.GetConfig("env", "NETDM_BUNDLE_STOP_FILE")
 	bridge_trace = world.GetConfig("env", "NETDM_BRIDGE_TRACE") == "1"
-	var/library_path = world.system_type == UNIX ? "./netdm_byond.so" : "./netdm_byond.dll"
-	if(!fexists(library_path))
-		log_world("netDM Observe disabled: bridge library missing.")
-		flags |= SS_NO_FIRE
-		forget_nodes()
-		return ..()
-	server_id = world.GetConfig("env", "NETDM_SERVER_ID")
-	if(!length(server_id))
-		server_id = "bluemoon"
+	server_id = world.GetConfig("env", "NETDM_SERVER_ID") || "bluemoon"
 	round_epoch = rustg_generate_uuid_v4()
-	bridge = new
-	if(!bridge.initialize())
-		log_world("netDM Observe disabled: bridge initialization failed.")
-		Shutdown()
-		flags |= SS_NO_FIRE
-		forget_nodes()
-		return ..()
-	// An empty server otherwise suspends after initialization: no MC ticks, no
-	// heartbeat, and the Host correctly reports the game as unready. Same hook
-	// as HandleTestRun(); only this opt-in integration keeps the world awake.
 	Master.sleep_offline_after_initializations = FALSE
-	// The runtime station has no R&D server; the research pilot needs one to check anything.
 	netdm_spawn_stand_rnd_server()
-	log_world("netDM Observe enabled for server '[server_id]'.")
+	start_bridge()
 	return ..()
+
+/datum/controller/subsystem/netdm_observe/proc/start_bridge()
+	next_bridge_retry = world.time + 5 SECONDS
+	var/library_path = world.system_type == UNIX ? "./netdm_byond.so" : "./netdm_byond.dll"
+	var/failure = "bridge library missing"
+	if(fexists(library_path))
+		var/datum/netdm_bridge/v1/staged/candidate = new
+		failure = "bridge initialization failed"
+		try
+			if(candidate.initialize())
+				bridge = candidate
+				bridge_start_error = null
+				return
+		catch(var/exception/error)
+			failure = "[error]"
+		qdel(candidate)
+	if(bridge_start_error != failure)
+		bridge_start_error = failure
+		log_world("netDM unavailable: [failure]. Retrying connection.")
 
 /datum/controller/subsystem/netdm_observe/Shutdown()
 	if(bridge)
@@ -249,7 +224,8 @@ SUBSYSTEM_DEF(netdm_observe)
 	// P13: the Host session owns the network population: a new session seeds it again.
 	life_seeded = FALSE
 	life_waiting = FALSE
-	for(var/datum/netdm_integration/integration as anything in integrations)
+	for(var/integration_type in integrations)
+		var/datum/netdm_integration/integration = integrations[integration_type]
 		integration.reset_session()
 	pending_view = null
 	views.Cut()
@@ -261,19 +237,9 @@ SUBSYSTEM_DEF(netdm_observe)
 	for(var/node in nodes)
 		dirty_nodes[node] = TRUE
 
-/datum/controller/subsystem/netdm_observe/proc/forget_nodes()
-	nodes.Cut()
-	dirty_nodes.Cut()
-	node_ids.Cut()
-	node_facts.Cut()
-	removed_node_ids.Cut()
-	inflight_facts = null
-	inflight_removed = null
-	inflight_states = null
-	apc_states.Cut()
 
 /datum/controller/subsystem/netdm_observe/proc/observing()
-	return !(flags & SS_NO_FIRE)
+	return !!services
 
 /// Compact state for the MC panel and test failures.
 /datum/controller/subsystem/netdm_observe/proc/observe_state()
@@ -281,8 +247,17 @@ SUBSYSTEM_DEF(netdm_observe)
 		facts=[fact_sequence] geometry=[geometry_revision]/[export_revision] discards=[export_discards] \
 		map_loading=[Master.map_loading]/[SSair.map_loading_depth] shuttles=[shuttle_mutations] \
 		nodes=[length(nodes)] dirty=[length(dirty_nodes)] apcs_down=[length(apc_states)] slow_fires=[slow_fires] fire_gap=[round(max_fire_gap_us / 1000)]ms \
-		[services?.state()] [telemetry?.state()] [research?.state()] [messenger?.state()] [radio?.state()] [doors?.state()] [diagnostics?.state()] \
+		[services?.state()] [integration_state()] bridge=[bridge_start_error || phase || "connecting"] \
 		export=[map_export ? "[map_export.phase]:[map_export.index] cells=[map_export.cells_visited] facts=[length(map_export.facts)]" : "none"]"
+
+/datum/controller/subsystem/netdm_observe/proc/integration_state()
+	var/list/rows = list()
+	for(var/integration_type in integrations)
+		var/datum/netdm_integration/integration = integrations[integration_type]
+		var/entry = integration.state()
+		if(entry)
+			rows += entry
+	return jointext(rows, " ")
 
 /datum/controller/subsystem/netdm_observe/stat_entry(msg)
 	if(observing())
@@ -585,6 +560,8 @@ SUBSYSTEM_DEF(netdm_observe)
 				shutdown()
 			return
 	if(!bridge)
+		if(world.time >= next_bridge_retry)
+			start_bridge()
 		return
 	if(bridge_trace && world.time >= next_bridge_trace)
 		next_bridge_trace = world.time + 2 MINUTES
@@ -606,7 +583,8 @@ SUBSYSTEM_DEF(netdm_observe)
 			services.accept(reply)
 		if(published && services.pump(bridge) < 0)
 			return
-		for(var/datum/netdm_integration/integration as anything in integrations)
+		for(var/integration_type in integrations)
+			var/datum/netdm_integration/integration = integrations[integration_type]
 			integration.tick()
 		// Device declarations wait for a published session; one refused request must not block the queue.
 		netrun?.tick()
@@ -664,11 +642,11 @@ SUBSYSTEM_DEF(netdm_observe)
 
 	// Keep the connection alive during the initial scan and the old graph ready during live updates.
 	// The lane is created after the first publication; retry the one-time population seeding here.
-	if(!life_seeded && world.GetConfig("env", "NETDM_NET_LIFE") == "1")
+	if(!life_seeded && published)
 		seed_network_life()
 
 	// P13: the population also changes by itself, so the network feels alive between player actions.
-	if(services && world.GetConfig("env", "NETDM_NET_LIFE") == "1" && world.time >= next_life_event)
+	if(published && world.time >= next_life_event)
 		next_life_event = world.time + rand(6 MINUTES, 14 MINUTES)
 		if(prob(60))
 			services.control("network_life", list("action" = "spawn", "count" = rand(1, 2),

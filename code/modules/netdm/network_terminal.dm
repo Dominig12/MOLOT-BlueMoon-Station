@@ -44,16 +44,27 @@
 /// Registers only the shell. Transport still waits for the world node to be acknowledged.
 /datum/netdm_diagnostics/proc/offer_shell(datum/provider)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-	var/datum/netdm_service_endpoint/endpoint = lane?.endpoint_for(provider)
+	if(!lane)
+		return null
+	var/datum/component/netdm_node/component = provider
+	var/datum/netdm_service_endpoint/endpoint = istype(component) ? component.endpoint() : lane.endpoint_for(provider)
 	if(!endpoint)
 		return null
 	var/instance = "netshell.[endpoint.id]"
-	if(!endpoint.services[instance])
-		lane.offer(provider, instance, "network.shell", "shell.output", 1, scope = private_shell(provider) ? "none" : "domain")
+	if(endpoint.services[instance])
+		return instance
+	var/scope = private_shell(provider) ? "none" : "domain"
+	if(istype(component))
+		return component.offer("network.shell", "shell.output", instance = instance, scope = scope)
+	lane.offer(provider, instance, "network.shell", "shell.output", 1, scope = scope)
 	return instance
 
 /datum/netdm_diagnostics/proc/private_shell(datum/provider)
-	return istype(provider, /datum/component/netdm_node) || istype(provider, /datum/netdm_terminal_operator/console)
+	var/datum/component/netdm_node/component = provider
+	return (istype(component) && !component.mapped_apc) || istype(provider, /datum/netdm_terminal_operator/console)
+
+/proc/netdm_shell_carries_access(command)
+	return command in list("run", "run_script", "act")
 
 /datum/netdm_diagnostics/proc/queue_shell_request(datum/asker, datum/provider, command, list/arguments, datum/callback/on_output, datum/callback/can_send)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
@@ -80,10 +91,15 @@
 	var/instance = offer_shell(provider)
 	if(!instance)
 		return FALSE
+	// A queued action carries the credentials held when the player submitted it.
+	var/command_access
+	if(netdm_shell_carries_access(command))
+		command_access = netdm_capture_command_access(netdm_station_operator_user(asker))
 	counters["lines"] = (counters["lines"] || 0) + 1
 	queries["sh-[++serial]"] = list("asker" = WEAKREF(asker), "provider" = WEAKREF(provider), "instance" = instance, "command" = command,
 		"arguments" = arguments, "callback" = CALLBACK(src, PROC_REF(line_answered), on_output),
-		"deadline" = world.time + NETDM_TERMINAL_TIMEOUT, "sent" = FALSE, "may_act" = TRUE, "can_send" = can_send)
+		"deadline" = world.time + NETDM_TERMINAL_TIMEOUT, "sent" = FALSE, "may_act" = TRUE, "can_send" = can_send,
+		"command_access" = command_access)
 	return TRUE
 
 /// The shell's answer: "rows" as name=value,name=value;… becomes a list of records in field order.
@@ -110,7 +126,8 @@
 /datum/netdm_diagnostics/proc/open_terminal(obj/machinery/power/apc/apc, mob/user)
 	if(!SSnetdm_observe.services || !SSnetdm_observe.published || !isliving(user) || !user.client)
 		return FALSE
-	if(!SSnetdm_observe.apc_node_id(apc))
+	var/datum/component/netdm_node/node = apc.GetComponent(/datum/component/netdm_node)
+	if(!SSnetdm_observe.services.node_id(node))
 		tell(user, span_warning("Сетевой модуль этого АПЦ не входит в карту сети."))
 		return TRUE
 	if(apc.netdm_state() != NETDM_STATE_UP)
@@ -164,9 +181,12 @@
 	SIGNAL_HANDLER
 	qdel(src)
 
-/datum/netdm_terminal_operator/proc/authorized()
+/datum/netdm_terminal_operator/proc/has_binding()
 	var/mob/living/user = user_ref?.resolve()
 	return !QDELETED(src) && device_ref?.resolve() && user && operator_client && user.client == operator_client
+
+/datum/netdm_terminal_operator/proc/authorized()
+	return has_binding()
 
 /datum/netdm_terminal_operator/proc/shell_provider()
 	return src
@@ -210,25 +230,49 @@
 /datum/netdm_apc_operator
 	parent_type = /datum/netdm_terminal_operator
 	var/datum/weakref/apc_ref
+	var/datum/weakref/component_ref
 
 /datum/netdm_apc_operator/New(datum/netdm_diagnostics/owner, operator_key, obj/machinery/power/apc/apc, mob/user)
 	apc_ref = WEAKREF(apc)
+	var/datum/component/netdm_node/component = apc.GetComponent(/datum/component/netdm_node)
+	if(component)
+		component_ref = WEAKREF(component)
+		RegisterSignal(component, COMSIG_PARENT_QDELETING, TYPE_PROC_REF(/datum/netdm_terminal_operator, on_gone))
+		RegisterSignal(apc, COMSIG_COMPONENT_REMOVING, PROC_REF(on_component_removed))
 	return ..()
+
+/datum/netdm_apc_operator/Destroy()
+	var/datum/component/netdm_node/component = component_ref?.resolve()
+	if(component)
+		UnregisterSignal(component, COMSIG_PARENT_QDELETING)
+	var/obj/machinery/power/apc/apc = apc_ref?.resolve()
+	if(apc)
+		UnregisterSignal(apc, COMSIG_COMPONENT_REMOVING)
+	return ..()
+
+/datum/netdm_apc_operator/proc/on_component_removed(datum/source, datum/component/component)
+	SIGNAL_HANDLER
+	if(component_ref == component.weak_reference)
+		qdel(src)
+
+/datum/netdm_apc_operator/has_binding()
+	return ..() && !!shell_provider()
 
 /datum/netdm_apc_operator/authorized()
 	return ..() && diagnostics?.terminal_access(apc_ref?.resolve(), user_ref?.resolve())
 
 /datum/netdm_apc_operator/shell_provider()
-	return apc_ref?.resolve()
+	var/datum/component/netdm_node/component = component_ref?.resolve()
+	var/obj/machinery/power/apc/apc = apc_ref?.resolve()
+	return apc && component?.parent == apc ? component : null
 
 /datum/netdm_apc_operator/wire_node()
-	var/obj/machinery/power/apc/apc = apc_ref?.resolve()
-	return apc ? SSnetdm_observe.apc_node_id(apc) : null
+	return SSnetdm_observe.services?.node_id(shell_provider())
 
 /datum/netdm_terminal_operator/console
 	var/datum/weakref/node_ref
 
-/datum/netdm_terminal_operator/console/New(datum/netdm_diagnostics/owner, operator_key, obj/machinery/computer/console, mob/user)
+/datum/netdm_terminal_operator/console/New(datum/netdm_diagnostics/owner, operator_key, obj/machinery/console, mob/user)
 	node_ref = WEAKREF(console.GetComponent(/datum/component/netdm_node))
 	return ..()
 
@@ -258,7 +302,7 @@
 	next_terminal_operator_check = world.time + 1 SECONDS
 	for(var/key in terminal_operators.Copy())
 		var/datum/netdm_terminal_operator/operator = terminal_operators[key]
-		if(!operator.authorized() || (operator.idle_until && world.time >= operator.idle_until))
+		if(!operator.has_binding() || (operator.idle_until && world.time >= operator.idle_until))
 			qdel(operator)
 			continue
 		if(operator.detach_needed && operator.can_detach_presence() && queue_shell_request(operator, operator.shell_provider(),
@@ -285,7 +329,7 @@
 	var/datum/netdm_service_endpoint/endpoint = SSnetdm_observe.services?.endpoint_for(node)
 	endpoint?.observe_terminal(src)
 	submit("self")
-	if(device == shell_provider())
+	if(istype(node, /datum/netdm_apc_operator) || device == shell_provider())
 		submit("links")
 
 /datum/netdm_terminal/proc/shell_provider()
@@ -334,7 +378,8 @@
 	return ..(apc, operator)
 
 /datum/netdm_terminal/apc/shell_provider()
-	return device_ref?.resolve()
+	var/datum/netdm_apc_operator/operator = node_ref?.resolve()
+	return operator?.shell_provider()
 
 /datum/netdm_terminal/apc/ui_interact(mob/user, datum/tgui/ui)
 	if(opening)
@@ -348,15 +393,20 @@
 	var/datum/netdm_apc_operator/operator = node_ref?.resolve()
 	return user == operator?.user_ref?.resolve() && operator?.authorized() ? ..() : UI_CLOSE
 
-/datum/netdm_terminal/apc/can_submit()
+/datum/netdm_terminal/apc/can_submit(check_access = TRUE)
 	if(QDELETED(src))
 		return FALSE
 	var/datum/netdm_apc_operator/operator = node_ref?.resolve()
 	var/mob/living/user = operator?.user_ref?.resolve()
-	return operator?.authorized() && !user.stat && !user.incapacitated() && ui_status(user, ui_state(user)) == UI_INTERACTIVE
+	if(!operator?.has_binding() || user.stat || user.incapacitated())
+		return FALSE
+	if(check_access)
+		return ui_status(user, ui_state(user)) == UI_INTERACTIVE
+	var/datum/ui_state/state = ui_state(user)
+	return state.can_use_topic(ui_host(user), user) == UI_INTERACTIVE
 
-/datum/netdm_terminal/apc/send_guard()
-	return CALLBACK(src, PROC_REF(can_submit))
+/datum/netdm_terminal/apc/send_guard(command)
+	return CALLBACK(src, PROC_REF(can_submit), !netdm_shell_carries_access(command))
 
 /datum/netdm_terminal/apc/kept_names()
 	return null
@@ -445,7 +495,7 @@
 	return stop_program(params["program"])
 
 /datum/netdm_terminal/proc/disk_from_ui(list/params, mob/user, command)
-	return script_disk_action(user, command, params["disk"], params["file"], params["source"])
+	return script_disk_action(user, command, params["disk"], params["file"], params["source"], params["request"])
 
 /datum/netdm_terminal/proc/clear_from_ui()
 	entries.Cut()
@@ -467,9 +517,13 @@
 			return file
 	return null
 
-/datum/netdm_terminal/proc/script_disk_action(mob/user, action, disk_id, file_id, source)
+/datum/netdm_terminal/proc/script_disk_action(mob/user, action, disk_id, file_id, source, request)
 	var/obj/item/computer_hardware/hard_drive/portable/disk = held_script_disk(user)
 	var/datum/computer_file/data/netdm_script/file = script_file(disk)
+	// A terminal snapshot is reused across UI refreshes. Echo this open request on errors too,
+	// so an older or cancelled read cannot replace the operator's current draft.
+	if(action == "load_disk")
+		loaded_script = list("id" = ++serial, "request" = istext(request) && length(request) <= 36 ? request : null)
 	if(!disk || disk_id != REF(disk) || file_id != (file ? REF(file) : ""))
 		disk_notice = "Диск или файл сменился. Выбери действие ещё раз."
 		return TRUE
@@ -480,7 +534,7 @@
 		disk_notice = "Не удалось прочитать netdm.NDS1."
 		return TRUE
 	if(action == "load_disk")
-		loaded_script = list("id" = ++serial, "source" = file.stored_data)
+		loaded_script["source"] = file.stored_data
 		disk_notice = "netdm.NDS1 загружен в редактор."
 	else if(action == "run_disk")
 		disk_notice = submit(file.stored_data, TRUE) ? null : "Не удалось запустить netdm.NDS1."
@@ -559,7 +613,7 @@
 
 /datum/netdm_terminal/proc/submit_request(line, command, list/arguments)
 	var/datum/node = node_ref?.resolve()
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
 	if(!node || !diagnostics || !can_submit())
 		return FALSE
 	var/list/entry = list("id" = ++serial, "line" = line, "pending" = TRUE, "status" = null, "error" = null, "position" = null,
@@ -568,7 +622,7 @@
 	if(length(entries) > NETDM_TERMINAL_LINES)
 		entries.Cut(1, length(entries) - NETDM_TERMINAL_LINES + 1)
 	var/datum/callback/on_output = CALLBACK(src, PROC_REF(answered), entry)
-	var/datum/callback/can_send = send_guard()
+	var/datum/callback/can_send = send_guard(command)
 	var/queued = diagnostics.queue_shell_request(node, shell_provider(), command, arguments, on_output, can_send)
 	if(!queued)
 		entry["pending"] = FALSE
@@ -576,10 +630,10 @@
 		entry["error"] = "очередь занята"
 	return TRUE
 
-/datum/netdm_terminal/proc/can_submit()
+/datum/netdm_terminal/proc/can_submit(check_access = TRUE)
 	return TRUE
 
-/datum/netdm_terminal/proc/send_guard()
+/datum/netdm_terminal/proc/send_guard(command)
 	return null
 
 /datum/netdm_terminal/proc/answered(list/entry, list/output)
@@ -654,38 +708,58 @@
 /datum/netdm_terminal/local/device_title(atom/device)
 	return device.name
 
-/datum/netdm_terminal/local/can_submit()
+/datum/netdm_terminal/local/can_submit(check_access = TRUE)
 	var/mob/living/user = user_ref?.resolve()
 	if(QDELETED(src) || !istype(user) || client_revoked || user.client != operator_client)
 		return FALSE
 	return !user.stat && !user.incapacitated() && (user.mobility_flags & MOBILITY_UI)
 
-/datum/netdm_terminal/local/send_guard()
-	return CALLBACK(src, PROC_REF(can_submit))
+/datum/netdm_terminal/local/send_guard(command)
+	return CALLBACK(src, PROC_REF(can_submit), !netdm_shell_carries_access(command))
 
 /datum/netdm_terminal/local/pda/ui_state(mob/user)
 	return GLOB.hands_state
 
-/datum/netdm_terminal/local/pda/can_submit()
+/datum/netdm_terminal/local/pda/can_submit(check_access = TRUE)
 	var/obj/item/modular_computer/pda/pda = device_ref?.resolve()
 	var/mob/user = user_ref?.resolve()
 	return ..() && pda && user.is_holding(pda) && pda.netdm_terminal_powered()
 
-/obj/item/modular_computer/pda/proc/netdm_terminal_powered()
+/datum/netdm_terminal/local/modular/ui_state(mob/user)
+	return GLOB.hands_state
+
+/datum/netdm_terminal/local/modular/can_submit(check_access = TRUE)
+	var/obj/item/modular_computer/computer = device_ref?.resolve()
+	return ..() && computer?.netdm_terminal_access(user_ref?.resolve(), check_access)
+
+/obj/item/modular_computer/proc/netdm_terminal_powered()
 	return screen_on && netdm_execution_powered()
 
-/obj/item/modular_computer/pda/proc/netdm_execution_powered()
+/obj/item/modular_computer/proc/netdm_execution_powered()
+	return enabled && use_power(0)
+
+/obj/item/modular_computer/pda/netdm_execution_powered()
 	return enabled && get_battery_percent() > 0
 
-/obj/item/modular_computer/pda/proc/open_netdm_terminal(mob/user)
-	if(!SSnetdm_observe?.services || GLOB.hands_state.can_use_topic(src, user) != UI_INTERACTIVE || !netdm_terminal_powered())
+/obj/item/modular_computer/proc/netdm_terminal_access(mob/user, check_access = TRUE)
+	if(QDELETED(src) || !isliving(user) || !user.client || !SSnetdm_observe?.services || !netdm_terminal_powered())
 		return FALSE
-	var/datum/component/netdm_node/node = GetComponent(/datum/component/netdm_node)
-	if(!node)
-		node = netdm_make_node(src, NETDM_MOUNT_MOBILE)
+	var/obj/machinery/modular_computer/console = physical
+	if(istype(console))
+		return console.cpu == src && console.netdm_operator_access(user, check_access)
+	return (hardware_flag & (PROGRAM_ON_TABLETS | PROGRAM_LAPTOP)) && user.is_holding(src) && GLOB.hands_state.can_use_topic(src, user) == UI_INTERACTIVE
+
+/obj/item/modular_computer/proc/open_netdm_terminal(mob/user)
+	if(!netdm_terminal_access(user))
+		return FALSE
+	var/obj/machinery/modular_computer/console = physical
+	if(istype(console))
+		return console.netdm_open_space(user)
+	var/datum/component/netdm_node/node = GetComponent(/datum/component/netdm_node) || InitNetNode()
 	if(!node)
 		return FALSE
-	return netdm_open_local_terminal(/datum/netdm_terminal/local/pda, src, node, user)
+	var/terminal_type = istype(src, /obj/item/modular_computer/pda) ? /datum/netdm_terminal/local/pda : /datum/netdm_terminal/local/modular
+	return netdm_open_local_terminal(terminal_type, src, node, user)
 
 /datum/netdm_terminal/local/implant/ui_host(mob/user)
 	return user_ref?.resolve() || src
@@ -693,7 +767,7 @@
 /datum/netdm_terminal/local/implant/ui_status(mob/user, datum/ui_state/state)
 	return user == user_ref?.resolve() && can_submit() ? user.shared_ui_interaction(user) : UI_CLOSE
 
-/datum/netdm_terminal/local/implant/can_submit()
+/datum/netdm_terminal/local/implant/can_submit(check_access = TRUE)
 	var/obj/item/implant/netdm_terminal/implant = device_ref?.resolve()
 	return ..() && implant?.imp_in == user_ref?.resolve() && node_ref?.resolve()
 
@@ -705,15 +779,23 @@
 	desc = "Встроенный в мозг нейролинк: сетевой терминал и, на стенде с включённым погружением, вход в сеть из исправного АПЦ зоны."
 	actions_types = list(/datum/action/item_action/hands_free/activate/netdm_terminal)
 	var/datum/component/netdm_node/node
-	/// P13: a neuro-link can also dive into the network from an access point (NETDM_NET_IMMERSION=1).
+	/// A neuro-link can dive into the network from an access point.
 	var/neural = TRUE
 	/// The owner's network identity, kept in the device: a re-implanted neuro-link restores it.
 	var/list/netdm_persona
 
 /obj/item/implant/netdm_terminal/implant(mob/living/target, mob/user, silent = FALSE, force = FALSE)
 	. = ..()
-	if(. && !QDELETED(src) && imp_in == target && SSnetdm_observe?.observing())
-		node = AddComponent(/datum/component/netdm_node/implant, NETDM_MOUNT_MOBILE)
+	if(. && !QDELETED(src) && imp_in == target)
+		InitNetNode()
+
+/obj/item/implant/netdm_terminal/InitNetNode()
+	if(!imp_in)
+		return FALSE
+	node = AddComponent(/datum/component/netdm_node/implant, NETDM_MOUNT_MOBILE, NETDM_NODE_RADIO_RANGE, "device.implant")
+	if(node)
+		node.host_class = "Implant"
+	return node
 
 /obj/item/implant/netdm_terminal/removed(mob/living/source, silent = FALSE, special = 0)
 	QDEL_NULL(node)
@@ -785,7 +867,7 @@
 	set_anchored(TRUE)
 	dock_ref = WEAKREF(target)
 	RegisterSignal(target, list(COMSIG_PARENT_QDELETING, COMSIG_MOVABLE_MOVED, COMSIG_OBJ_SETANCHORED), PROC_REF(on_dock_changed))
-	node = netdm_make_node(src, NETDM_MOUNT_FIXED, 0)
+	node = netdm_make_node(src, NETDM_MOUNT_FIXED, 0, "device.adapter")
 	return TRUE
 
 /obj/item/netdm_adapter/proc/connected()
@@ -827,7 +909,7 @@
 	user.put_in_hands(src)
 	to_chat(user, span_notice("Ты отсоединяешь [src]."))
 
-/datum/netdm_terminal/local/adapter/can_submit()
+/datum/netdm_terminal/local/adapter/can_submit(check_access = TRUE)
 	var/obj/item/netdm_adapter/adapter = device_ref?.resolve()
 	var/mob/user = user_ref?.resolve()
 	return ..() && adapter?.connected() && adapter.node == node_ref?.resolve() && user.Adjacent(adapter)
@@ -1053,28 +1135,56 @@
 #undef NETDM_APC_OPERATOR_PENDING
 
 /// A console's network workspace requires its ordinary physical interaction.
-/obj/machinery/computer/proc/netdm_operator_access(mob/living/user)
+/obj/machinery/proc/netdm_operator_access(mob/living/user, check_access = TRUE)
+	return FALSE
+
+/obj/machinery/computer/netdm_operator_access(mob/living/user, check_access = TRUE)
 	if(!istype(src, /obj/machinery/computer/security) && !istype(src, /obj/machinery/computer/rdconsole))
 		return FALSE
 	return !QDELETED(src) && isliving(user) && user.client && is_operational() && GLOB.default_state.can_use_topic(src, user) == UI_INTERACTIVE
 
-/obj/machinery/computer/rdconsole/netdm_operator_access(mob/living/user)
+/obj/machinery/computer/rdconsole/netdm_operator_access(mob/living/user, check_access = TRUE)
 	return !locked && ..()
 
-/// Every console is a network node from spawn, not from the moment someone opens the network space.
-/// Power and repair are states of the node, not conditions of its existence (NET-001): a console the
-/// player has never touched is still part of the graph the map and the defence see.
-/obj/machinery/computer/Initialize(mapload)
-	. = ..()
-	if(. != INITIALIZE_HINT_QDEL)
-		netdm_make_node(src)
+/obj/machinery/modular_computer/InitNetNode()
+	var/datum/component/netdm_node/node = ..("machine.console.terminal")
+	if(!node)
+		return FALSE
+	node.capacity_cu = 16
+	node.rate_cu = 4
+	node.memory_slots = 4
+	return node
 
-/obj/machinery/computer/proc/netdm_open_space(mob/living/user)
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe?.diagnostics
+/obj/item/modular_computer/InitNetNode(endpoint_type = "device.portable")
+	var/datum/component/netdm_node/node = netdm_make_node(src, NETDM_MOUNT_MOBILE, endpoint_type = endpoint_type)
+	if(!node)
+		return FALSE
+	node.capacity_cu = 8
+	node.rate_cu = 3
+	node.memory_slots = 2
+	var/datum/computer_file/program/messenger/messenger = locate() in get_all_files()
+	if(messenger)
+		SSnetdm_observe.integration(/datum/netrun_messenger)?.add_messenger(messenger)
+	return node
+
+/obj/item/modular_computer/laptop/buildable/cyberdeck/InitNetNode()
+	var/datum/component/netdm_node/node = ..("device.portable.cyberdeck")
+	if(!node)
+		return FALSE
+	node.host_class = "Cyberdeck"
+	node.capacity_cu = 24
+	node.rate_cu = 6
+	node.memory_slots = 4
+	return node
+
+/obj/machinery/modular_computer/netdm_operator_access(mob/living/user, check_access = TRUE)
+	return !QDELETED(src) && isliving(user) && user.client && is_operational() && cpu?.netdm_terminal_powered() && (!check_access || allowed(user)) && GLOB.default_state.can_use_topic(src, user) == UI_INTERACTIVE
+
+/obj/machinery/proc/netdm_open_space(mob/living/user)
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe?.integration(/datum/netdm_diagnostics)
 	if(!SSnetdm_observe?.observing() || !SSnetdm_observe.services || !diagnostics || !netdm_operator_access(user))
 		return FALSE
-	// A console built before Observe started has no node yet: register it here instead of refusing.
-	if(!GetComponent(/datum/component/netdm_node) && !netdm_make_node(src))
+	if(!GetComponent(/datum/component/netdm_node))
 		return FALSE
 	var/datum/netdm_terminal_operator/console/operator = diagnostics.terminal_operator(/datum/netdm_terminal_operator/console, src, user)
 	if(!operator)
@@ -1087,15 +1197,15 @@
 	qdel(terminal)
 	return FALSE
 
-/datum/netdm_terminal/local/console/New(obj/machinery/computer/console, datum/netdm_terminal_operator/console/operator, mob/user)
+/datum/netdm_terminal/local/console/New(obj/machinery/console, datum/netdm_terminal_operator/console/operator, mob/user)
 	operator.bind_terminal(src)
 	return ..(console, operator, user)
 
 /datum/netdm_terminal/local/console/ui_state(mob/user)
 	return GLOB.default_state
 
-/datum/netdm_terminal/local/console/can_submit()
+/datum/netdm_terminal/local/console/can_submit(check_access = TRUE)
 	var/datum/netdm_terminal_operator/console/operator = node_ref?.resolve()
-	var/obj/machinery/computer/console = device_ref?.resolve()
+	var/obj/machinery/console = device_ref?.resolve()
 	var/mob/living/user = user_ref?.resolve()
-	return ..() && operator?.authorized() && console?.netdm_operator_access(user)
+	return ..() && operator?.has_binding() && console?.netdm_operator_access(user, check_access)

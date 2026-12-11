@@ -33,8 +33,12 @@
 	var/customsender = "System Administrator"
 	var/customjob		= "Admin"
 	var/custommessage 	= "This is a test, please ignore."
+	var/netdm_message_submission = 0
 
 	light_color = LIGHT_COLOR_GREEN
+
+/obj/machinery/computer/message_monitor/InitNetNode()
+	return netdm_enable_message_sender(..("machine.console.message_monitor"))
 
 /obj/machinery/computer/message_monitor/ui_interact(mob/user, datum/tgui/ui)
 	ui = SStgui.try_update_ui(user, src, ui)
@@ -313,13 +317,14 @@
 					"fakename" = sanitize(customsender),
 					"fakejob" = sanitize(customjob),
 				))
-				// this will log the signal and transmit it to the target
-				linkedServer.receive_information(signal, null)
+				var/datum/netrun_messenger/messenger = SSnetdm_observe?.integration(/datum/netrun_messenger)
+				var/submission = ++netdm_message_submission
+				if(!messenger?.relay_system(signal, linkedServer, CALLBACK(src, PROC_REF(netdm_message_result), submission, WEAKREF(usr))))
+					message = noserver
+					return TRUE
+				message = "ВНИМАНИЕ: Ожидается ответ сервера сообщений."
 				usr.log_message("(PDA: [name] | [usr.real_name]) sent \"[sanitize(custommessage)]\" to [signal.format_target()]", LOG_PDA)
-				playsound(usr, 'sound/machines/twobeep_high.ogg', 40, TRUE)
-				usr.balloon_alert(usr, "Сообщение отправлено")
-				message = "ВНИМАНИЕ: Сообщение отправлено."
-				return
+				return TRUE
 			// Do not check if it's blank yet
 			// But do check if it's above our set limit (for people who manualy send hrefs at us!)
 			if("sender" in params)
@@ -355,6 +360,16 @@
 				return
 		if("refresh")
 			update_static_data(usr)
+
+/obj/machinery/computer/message_monitor/proc/netdm_message_result(submission, datum/weakref/user_ref, queued)
+	if(submission != netdm_message_submission || !auth)
+		return
+	message = queued ? "ВНИМАНИЕ: Сервер принял сообщение к доставке." : noserver
+	SStgui.update_uis(src)
+	var/mob/user = user_ref?.resolve()
+	if(queued && user)
+		playsound(user, 'sound/machines/twobeep_high.ogg', 40, TRUE)
+		user.balloon_alert(user, "Сообщение принято сервером")
 
 /obj/machinery/computer/message_monitor/attackby(obj/item/O, mob/living/user, params)
 	if(O.tool_behaviour == TOOL_SCREWDRIVER && (obj_flags & EMAGGED))

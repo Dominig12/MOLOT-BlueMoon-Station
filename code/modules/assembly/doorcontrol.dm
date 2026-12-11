@@ -39,20 +39,18 @@
 	balloon_alert(user, "id changed")
 
 /obj/item/assembly/control/activate()
-	var/datum/netdm_door_shadow/controller = SSnetdm_observe.doors
-	var/list/plan = controller?.plan(src)
-	if(!plan)
-		// A button is a physical device: when the network cannot carry its command it keeps its own local
-		// behaviour instead of doing nothing (AT-35, INT-002).
-		return legacy_activate()
+	var/obj/machinery/button/button = loc
+	if(!SSnetdm_observe?.observing() || !istype(button) || !button.netdm_door_button_eligible() || !netdm_mapped_channel())
+		return activate_locally()
 	cooldown = TRUE
 	addtimer(VARSET_CALLBACK(src, cooldown, FALSE), 10)
-	controller.mirror(plan)
+	var/datum/netrun_door_service/controller = SSnetdm_observe.integration(/datum/netrun_door_service)
+	var/list/plan = controller?.plan(src)
+	if(plan)
+		controller.submit_press(plan)
 
-/// The mapped button prewarms this channel. Other controllers may opt into their own channel.
-/// The behaviour this button had before the network existed. It is used whenever the network cannot carry a
-/// command, so an isolated button still opens its blast doors.
-/obj/item/assembly/control/proc/legacy_activate()
+/// A physical controller outside netDM operates its connected doors directly.
+/obj/item/assembly/control/proc/activate_locally()
 	cooldown = TRUE
 	var/openclose
 	for(var/obj/machinery/door/poddoor/M in GLOB.machines)
@@ -62,11 +60,12 @@
 			INVOKE_ASYNC(M, openclose ? TYPE_PROC_REF(/obj/machinery/door/poddoor, open) : TYPE_PROC_REF(/obj/machinery/door/poddoor, close))
 	addtimer(VARSET_CALLBACK(src, cooldown, FALSE), 10)
 
+/// The channel used to prewarm mapped buttons and their doors.
 /obj/item/assembly/control/proc/netdm_mapped_channel()
 	return type == /obj/item/assembly/control && id ? "blast:[id]" : null
 
 /// Absolute commands for this press, keyed by the doors selected by this controller.
-/obj/item/assembly/control/proc/netdm_plan_doors(authoritative)
+/obj/item/assembly/control/proc/netdm_plan_doors()
 	var/list/doors = list()
 	var/openclose
 	for(var/obj/machinery/door/poddoor/door in GLOB.airlocks)
@@ -89,8 +88,7 @@
 				16= door safties (SAFE)
 	*/
 
-/// The airlock controller keeps its own local behaviour when the network is unavailable.
-/obj/item/assembly/control/airlock/legacy_activate()
+/obj/item/assembly/control/airlock/activate_locally()
 	cooldown = TRUE
 	var/doors_need_closing = FALSE
 	var/list/obj/machinery/door/airlock/open_or_close = list()
@@ -120,7 +118,7 @@
 /obj/item/assembly/control/airlock/proc/netdm_functions()
 	return specialfunctions & (OPEN|IDSCAN|BOLTS|SHOCK|SAFE)
 
-/obj/item/assembly/control/airlock/netdm_plan_doors(authoritative)
+/obj/item/assembly/control/airlock/netdm_plan_doors()
 	var/functions = netdm_functions()
 	if(!functions)
 		return null
@@ -129,7 +127,7 @@
 	for(var/obj/machinery/door/airlock/door in GLOB.airlocks)
 		if(door.id_tag != id)
 			continue
-		doors[door] = door.netdm_control_values(functions, authoritative)
+		doors[door] = door.netdm_control_values(functions)
 		if(!door.density)
 			close = TRUE
 	if(functions & OPEN)

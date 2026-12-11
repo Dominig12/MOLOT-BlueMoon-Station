@@ -4,10 +4,6 @@
 #define NETDM_CAMERA_DEADLINE (5 SECONDS)
 #define NETDM_CAMERA_DOMAIN "camera"
 
-/datum/netdm_integration/camera_access/setup(datum/netdm_service_lane/lane)
-	lane.dispatcher.allow_command("camera.access", "acquire", new /datum/netdm_command_handler/camera_acquire)
-	lane.dispatcher.allow_result("acquire", new /datum/netdm_effect_handler/camera_acquired, "camera.access")
-
 /obj/machinery/computer/security
 	var/datum/weakref/netdm_camera_target
 	var/netdm_camera_instance
@@ -22,20 +18,8 @@
 	var/netdm_camera_status
 	var/list/netdm_camera_viewers
 
-/proc/netdm_cameras_enabled()
-	return SSnetdm_observe?.observing() && world.GetConfig("env", "NETDM_CAMERA_MODE") == "authoritative"
-
-/// Declares a camera-domain endpoint during initialization, before anyone opens a console.
-/proc/netdm_register_camera_node(atom/movable/device, offers_feed = FALSE)
-	if(!netdm_cameras_enabled())
-		return
-	var/datum/component/netdm_node/node = netdm_make_node(device)
-	if(!node || !SSnetdm_observe.nodes[node])
-		return
-	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-	var/datum/netdm_service_endpoint/endpoint = lane.endpoint_for(node, NETDM_CAMERA_DOMAIN)
-	if(endpoint && offers_feed)
-		lane.offer(node, "camera.[endpoint.id]", "camera.access", "camera.access", 1)
+/proc/netdm_cameras_enabled(atom/movable/device)
+	return !is_antag_training_atom(device) && !istype(device, /obj/machinery/computer/security/telescreen/antag_training)
 
 /obj/machinery/computer/security/proc/netdm_camera_allowed(obj/machinery/camera/camera)
 	return !QDELETED(camera) && z && camera.z && length(network & camera.network) && \
@@ -120,7 +104,7 @@
 	if(!lane.ready(camera_node, netdm_camera_instance))
 		return
 	var/request = "cam-[console_endpoint.id]-[++netdm_camera_serial]"
-	if(lane.invoke(console_node, netdm_camera_instance, "acquire", request, list("request" = request), CALLBACK(src, PROC_REF(netdm_camera_accepted), request), 35))
+	if(console_node.request_service(netdm_camera_instance, "acquire", request, list("request" = request), CALLBACK(src, PROC_REF(netdm_camera_accepted), request), 35))
 		netdm_camera_request = request
 		netdm_camera_stream = SSnetdm_observe.bridge.stream_id
 		netdm_camera_deadline = world.time + NETDM_CAMERA_DEADLINE
@@ -140,10 +124,10 @@
 
 /obj/machinery/computer/security/proc/netdm_camera_answered(list/item)
 	if(!netdm_camera_operation || netdm_camera_operation != "[item["operationId"]]" || item["instance"] != netdm_camera_instance || netdm_camera_stream != SSnetdm_observe.bridge?.stream_id)
-		return
+		return TRUE
 	var/list/payload = item["payload"]
 	if(payload && payload["request"] != netdm_camera_request)
-		return
+		return TRUE
 	var/obj/machinery/camera/camera = netdm_camera_target?.resolve()
 	var/state = payload?["state"]
 	if(!netdm_camera_allowed(camera) || machine_stat & (NOPOWER|BROKEN|EMPED))
@@ -161,25 +145,16 @@
 		if(state == "ready")
 			netdm_camera_status = "offline"
 	SStgui.update_uis(src)
+	return TRUE
 
-/datum/netdm_command_handler/camera_acquire/execute(datum/target, list/item)
-	var/obj/machinery/camera/camera = target
-	if(!istype(camera))
-		return "invalid_camera"
+/obj/machinery/camera/proc/netdm_acquire_feed(list/item)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 	var/obj/machinery/computer/security/console = lane.registry.resolve(item["producer"], item["producerGeneration"])
 	var/list/payload = item["payload"]
 	var/state = "denied"
-	if(istype(console) && console.netdm_camera_allowed(camera) && !(console.machine_stat & (NOPOWER|BROKEN|EMPED)))
-		state = camera.can_use() && !(camera.machine_stat & (NOPOWER|BROKEN|EMPED)) ? "ready" : "offline"
+	if(istype(console) && console.netdm_camera_allowed(src) && !(console.machine_stat & (NOPOWER|BROKEN|EMPED)))
+		state = can_use() && !(machine_stat & (NOPOWER|BROKEN|EMPED)) ? "ready" : "offline"
 	return list("result" = list("request" = payload["request"], "state" = state))
-
-/datum/netdm_effect_handler/camera_acquired/apply(datum/target, list/item)
-	var/obj/machinery/computer/security/console = target
-	if(!istype(console))
-		return "invalid_console"
-	console.netdm_camera_answered(item)
-	return TRUE
 
 #undef NETDM_CAMERA_LEASE
 #undef NETDM_CAMERA_RENEW

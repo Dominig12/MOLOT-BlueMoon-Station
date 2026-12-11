@@ -80,22 +80,19 @@
 	last_report_moles = total_moles
 	next_forced_report = world.time + ATMOS_TELEMETRY_HEARTBEAT
 
-	var/datum/signal/signal = new(list(
-		"sigtype" = "status",
-		"id_tag" = id_tag,
+	var/list/gases = list()
+	var/list/report = list(
 		"timestamp" = world.time,
 		"pressure" = pressure,
 		"temperature" = temperature,
-		"gases" = list()
-	))
+		"gases" = gases
+	)
 	if(total_moles)
 		for(var/gas_id in air_sample.get_gases())
 			var/gas_name = GLOB.gas_data.names[gas_id]
-			signal.data["gases"][gas_name] = air_sample.get_moles(gas_id) / total_moles * 100
+			gases[gas_name] = air_sample.get_moles(gas_id) / total_moles * 100
 
-	// Device telemetry is delivered by the network service to each subscribed console.
-	// An absent Host must not turn this into an instantaneous radio broadcast.
-	SSnetdm_observe.telemetry?.sensor_reported(src, signal.data)
+	SSnetdm_observe.integration(/datum/netrun_atmos_telemetry)?.sensor_reported(src, report)
 	return TRUE
 
 
@@ -108,13 +105,30 @@
 	. = ..()
 	SSair.start_processing_machine(src)
 	set_frequency(frequency)
-	if(. != INITIALIZE_HINT_QDEL)
-		var/datum/component/netdm_node/node = netdm_make_node(src)
-		if(node)
-			SSnetdm_observe.telemetry?.add_sensor(src, node)
+
+/obj/machinery/air_sensor/InitNetNode()
+	var/instance = netdm_atmos_instance(frequency, id_tag)
+	if(!instance)
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.atmos.sensor")
+	if(!node)
+		return FALSE
+	node.offer("atmos.telemetry", "atmos.sample", list(
+		"sample" = PROC_REF(netdm_sample),
+		"diagnose" = PROC_REF(netdm_diagnose),
+	), instance = instance, minor = 1)
+	return node
+
+/// Respond with the last sample produced by this sensor.
+/obj/machinery/air_sensor/proc/netdm_sample(list/item)
+	var/datum/netrun_atmos_telemetry/telemetry = SSnetdm_observe.integration(/datum/netrun_atmos_telemetry)
+	if(!telemetry)
+		return "not_a_sensor"
+	var/list/sample = telemetry.sample_of(src)
+	return sample ? list("result" = sample) : "no_sample"
 
 /obj/machinery/air_sensor/Destroy()
-	SSnetdm_observe.telemetry?.remove_sensor(src)
+	SSnetdm_observe.integration(/datum/netrun_atmos_telemetry)?.remove_sensor(src)
 	SSair.stop_processing_machine(src)
 	SSradio.remove_object(src, frequency)
 	return ..()
@@ -168,10 +182,15 @@ GLOBAL_LIST_EMPTY(atmos_air_controllers)
 	. = ..()
 	GLOB.atmos_air_controllers += src
 	set_frequency(frequency)
-	if(. != INITIALIZE_HINT_QDEL)
-		var/datum/component/netdm_node/node = netdm_make_node(src)
-		if(node)
-			SSnetdm_observe.telemetry?.add_console(src, node)
+
+/obj/machinery/computer/atmos_control/InitNetNode(endpoint_type = "machine.console.atmos")
+	var/datum/component/netdm_node/node = ..(endpoint_type)
+	if(!node)
+		return FALSE
+	node.receive_events(list("atmos.sample" = PROC_REF(netdm_atmos_sample_received)))
+	node.receive_results("atmos.telemetry", list("sample" = PROC_REF(netdm_atmos_snapshot_received)))
+	SSnetdm_observe.integration(/datum/netrun_atmos_telemetry)?.add_console(src, node)
+	return node
 
 /obj/machinery/computer/atmos_control/Destroy()
 	GLOB.atmos_air_controllers -= src
@@ -257,6 +276,21 @@ GLOBAL_LIST_EMPTY(atmos_air_controllers)
 	circuit = /obj/item/circuitboard/computer/atmos_control/tank
 	var/list/input_info
 	var/list/output_info
+	var/list/netdm_tank_pending = list()
+	var/netdm_tank_serial = 0
+	var/netdm_tank_next_poll = 0
+
+/obj/machinery/computer/atmos_control/tank/InitNetNode()
+	var/datum/component/netdm_node/node = ..("machine.console.atmos.tank")
+	if(node)
+		node.receive_results("atmos.tank", list(
+			"read" = PROC_REF(netdm_tank_answered),
+			"configure" = PROC_REF(netdm_tank_answered),
+		))
+	return node
+
+/obj/machinery/computer/atmos_control/tank/set_frequency(new_frequency)
+	frequency = new_frequency
 
 /obj/machinery/computer/atmos_control/tank/oxygen_tank
 	name = "Oxygen Supply Control"
@@ -300,42 +334,10 @@ GLOBAL_LIST_EMPTY(atmos_air_controllers)
 	output_tag = ATMOS_GAS_MONITOR_OUTPUT_CO2
 	sensors = list(ATMOS_GAS_MONITOR_SENSOR_CO2 = "Бак углекислоты")
 
-// This hacky madness is the evidence of the fact that a lot of machines were never meant to be constructable, im so sorry you had to see this
-/obj/machinery/computer/atmos_control/tank/proc/reconnect(mob/user)
-	var/list/IO = list()
-	var/datum/radio_frequency/freq = SSradio.return_frequency(frequency)
-	var/list/devices = freq.devices["_default"]
-	for(var/obj/machinery/atmospherics/components/unary/vent_pump/U in devices)
-		var/list/text = splittext(U.id_tag, "_")
-		IO |= text[1]
-	for(var/obj/machinery/atmospherics/components/unary/outlet_injector/U in devices)
-		var/list/text = splittext(U.id, "_")
-		IO |= text[1]
-	if(!IO.len)
-		to_chat(user, "<span class='alert'>No machinery detected.</span>")
-		return
-	var/S = tgui_input_list(user, "Select the device set: ", "Selection", sort_list(IO), IO[1])
-	if(isnull(S))
-		return
-	if(src)
-		src.input_tag = "[S]_in"
-		src.output_tag = "[S]_out"
-		name = "[uppertext(S)] Supply Control"
-		var/list/new_devices = freq.devices["4"]
-		sensors.Cut()
-		for(var/obj/machinery/air_sensor/U in new_devices)
-			var/list/text = splittext(U.id_tag, "_")
-			if(text[1] == S)
-				sensors = list("[S]_sensor" = "[S] Tank")
-				break
-
-	for(var/obj/machinery/atmospherics/components/unary/outlet_injector/U in devices)
-		U.broadcast_status()
-	for(var/obj/machinery/atmospherics/components/unary/vent_pump/U in devices)
-		U.broadcast_status()
-
 /obj/machinery/computer/atmos_control/tank/ui_data(mob/user)
 	var/list/data = ..()
+	if(netdm_tank_enabled())
+		netdm_tank_poll()
 	data["tank"] = TRUE
 	data["inputting"] = input_info ? input_info["power"] : FALSE
 	data["inputRate"] = input_info ? input_info["volume_rate"] : 0
@@ -347,43 +349,5 @@ GLOBAL_LIST_EMPTY(atmos_air_controllers)
 
 /obj/machinery/computer/atmos_control/tank/ui_act(action, params)
 	. = ..()
-
-	if(. || !radio_connection)
-		return
-	var/datum/signal/signal = new(list("sigtype" = "command", "user" = usr))
-	switch(action)
-		if("reconnect")
-			reconnect(usr)
-			. = TRUE
-		if("input")
-			signal.data += list("tag" = input_tag, "power_toggle" = TRUE)
-			. = TRUE
-		if("rate")
-			var/target = text2num(params["rate"])
-			if(!isnull(target))
-				target = clamp(target, 0, MAX_TRANSFER_RATE)
-				signal.data += list("tag" = input_tag, "set_volume_rate" = target)
-				. = TRUE
-		if("output")
-			signal.data += list("tag" = output_tag, "power_toggle" = TRUE)
-			. = TRUE
-		if("pressure")
-			var/target = text2num(params["pressure"])
-			if(!isnull(target))
-				target = clamp(target, 0, MAX_OUTPUT_PRESSURE)
-				signal.data += list("tag" = output_tag, "set_internal_pressure" = target)
-				. = TRUE
-	radio_connection.post_signal(src, signal, filter = RADIO_ATMOSIA)
-
-/obj/machinery/computer/atmos_control/tank/receive_signal(datum/signal/signal)
-	if(!signal)
-		return
-
-	var/id_tag = signal.data["tag"]
-
-	if(input_tag == id_tag)
-		input_info = signal.data
-	else if(output_tag == id_tag)
-		output_info = signal.data
-	else
-		..(signal)
+	if(!. && netdm_tank_enabled())
+		return netdm_tank_act(action, params, usr)

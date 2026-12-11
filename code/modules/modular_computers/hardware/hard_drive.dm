@@ -18,6 +18,8 @@
 	store_file(new/datum/computer_file/program/ntnetdownload(src)) // NTNet Downloader Utility, allows users to download more software from NTNet repository
 	store_file(new/datum/computer_file/program/filemanager(src)) // File manager, allows text editor functions and basic file manipulation.
 
+	store_file(new /datum/computer_file/program/netdm_terminal)
+
 /obj/item/computer_hardware/hard_drive/examine(user)
 	. = ..()
 	. += span_notice("It has [max_capacity] GQ of storage capacity.")

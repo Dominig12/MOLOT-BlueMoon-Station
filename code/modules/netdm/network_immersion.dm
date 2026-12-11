@@ -1,8 +1,7 @@
 // netDM network immersion (P13): the neuro-link implant lets a conscious operator dive into the network
 // from an access point. The body stays behind in a trance: it cannot walk, it drops what it held, it is
 // visible to the crew and it can be hurt, robbed or have the implant taken. Losing the implant, the access
-// point or life ends the dive at once. The layer is off unless the round is started with
-// NETDM_NET_IMMERSION=1: an ordinary round does not get network bodies by default.
+// point or life ends the dive at once.
 //
 // The dive adds no authority: every action still goes through the implant's endpoint and the entry
 // device's permissions. The immersive screen is a presentation of the same window, not a second channel.
@@ -162,17 +161,10 @@
 		return FALSE
 	return !!SSnetdm_observe?.apc_node_id(apc)
 
-/// TRUE when the round allows diving at all: the layer is opt-in.
-/proc/netdm_immersion_enabled()
-	return world.GetConfig("env", "NETDM_NET_IMMERSION") == "1"
-
 /// Starts the dive from an open network window of the neuro-link implant.
 /datum/netdm_space/proc/immerse()
 	if(immersed)
 		return TRUE
-	if(!netdm_immersion_enabled())
-		note("Погружение выключено на этом раунде.")
-		return FALSE
 	// The source may be bodyless; only an implanted human controller can start this dive.
 	var/mob/living/user = actor?.physical_body()
 	var/obj/item/implant/netdm_terminal/implant = actor?.neural_implant()
@@ -229,18 +221,14 @@
 
 // ---- Admin tools (P13) ---------------------------------------------------------------------
 
-/// Seeds a few NPC agents over the Host control plane. A tool for interested rounds, not content:
-/// without the layer this does nothing at all.
+/// Manages the round's population of network agents.
 /client/proc/netdm_network_life()
 	set name = "netDM: Seed Network Agents"
 	set category = "Admin"
 	if(!check_rights(R_ADMIN))
 		return
 	if(!SSnetdm_observe?.observing() || !SSnetdm_observe.services)
-		to_chat(src, span_warning("netDM Observe не запущен."))
-		return
-	if(world.GetConfig("env", "NETDM_NET_LIFE") != "1")
-		to_chat(src, span_warning("Слой сетевой жизни выключен: нужны NETDM_NET_LIFE=1 у мира и NetDM__NetLife=1 у Host."))
+		to_chat(src, span_warning("Сеть недоступна."))
 		return
 	var/action = input(src, "Действие с населением сети", "Сетевая жизнь") as null|anything in list("Посмотреть", "Добавить", "Убрать")
 	if(!action)

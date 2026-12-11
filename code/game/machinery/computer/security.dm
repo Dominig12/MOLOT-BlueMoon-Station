@@ -36,6 +36,9 @@
 	clockwork = TRUE
 	pass_flags = PASSTABLE
 
+/obj/machinery/computer/secure_data/InitNetNode()
+	return netdm_enable_message_sender(..("machine.console.security"))
+
 /obj/machinery/computer/secure_data/Initialize(mapload)
 	. = ..()
 	security_radio = new /obj/item/radio(src)

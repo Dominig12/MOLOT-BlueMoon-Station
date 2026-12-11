@@ -30,6 +30,7 @@ import {
   TrafficView,
 } from './NetrunView/model';
 import { MapCamera, NetrunNetworkMap } from './NetrunView/NetworkMap';
+import { stationServiceLabels } from './station-device-labels.g';
 
 type Act = (action: string, params?: Record<string, unknown>) => void;
 
@@ -275,7 +276,7 @@ const HostContext = ({
   <Section title="Выбранный хост" width="240px">
     <Box bold>{host.name || host.hostClass}</Box>
     <Box color="label" fontSize={11}>
-      ID {host.host} · {host.hostClass}
+      ID {host.host} · {host.endpointType || host.hostClass}
     </Box>
     <Table mt={1}>
       <Table.Row>
@@ -299,6 +300,15 @@ const HostContext = ({
         <Table.Cell>{host.effects}</Table.Cell>
       </Table.Row>
     </Table>
+    <Box mt={1} color="label" fontSize={11}>Сервисы на хосте</Box>
+    <Stack mt={0.5} wrap>
+      {(host.services ?? []).map(service => (
+        <Stack.Item key={service}>
+          <Box color="label" fontSize={11}>{stationServiceLabels[service] ?? service}</Box>
+        </Stack.Item>
+      ))}
+      {!host.services?.length && <Box color="label" fontSize={11}>Не объявлены</Box>}
+    </Stack>
     <Button
       mt={1}
       fluid
@@ -306,6 +316,7 @@ const HostContext = ({
       content="Осмотреть"
       onClick={() => onExecute('net.inspect')}
     />
+
     {presence?.state === 'traveling' ? (
       <Button mt={1} fluid icon="stop" color="bad" content="Прервать переход" onClick={onAbort} />
     ) : (
@@ -372,7 +383,7 @@ const HostsTab = ({
             {host.name || `${host.hostClass} #${host.host}`}
           </Button>
         </Table.Cell>
-        <Table.Cell>{host.hostClass}</Table.Cell>
+        <Table.Cell>{host.endpointType || host.hostClass}</Table.Cell>
         <Table.Cell>{levelText[host.level] ?? host.level}</Table.Cell>
         <Table.Cell color={host.stale ? 'average' : 'good'}>{formatAge(host.ageMs)}</Table.Cell>
         <Table.Cell>{host.bufferCu.toFixed(1)} CU</Table.Cell>
@@ -776,6 +787,7 @@ export const NetrunContent = ({
               });
             }}
             onAbort={() => act('travel', { mode: 'abort' })}
+
           />
         </Stack.Item>
       )}

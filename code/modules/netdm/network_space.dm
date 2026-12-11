@@ -131,7 +131,7 @@
 		"terminal" = terminal_mode,
 		"presence" = has_presence,
 		"netrun" = terminal_mode && !!actor?.netrun_terminal() && !shell_entry_pending && !has_shell_presence(),
-		"immerse" = terminal_mode && has_presence && !shell_entry_pending && netdm_immersion_enabled() && implant?.neural,
+		"immerse" = terminal_mode && has_presence && !shell_entry_pending && implant?.neural,
 		"surface" = !!immersed,
 		"leaveRole" = mode == "entity",
 	)
@@ -149,6 +149,9 @@
 	if(shell_presence_stream == stream)
 		return stream
 	shell_presence_stream = stream
+	// Operation identifiers are scoped to the transport stream.
+	action_entries.Cut()
+	action_queries.Cut()
 	shell_presence_ready = FALSE
 	shell_presence_epoch++
 	shell_entry_pending = FALSE
@@ -187,6 +190,11 @@
 			return netrun.execute(list("action" = "net.scan"))
 		if("execute")
 			return netrun.execute(params)
+		if("service_command")
+			var/host = params?["host"]
+			if(!isnum(host) || host <= 0 || floor(host) != host)
+				return FALSE
+			return act_line(params?["line"], netrun_host = host)
 		if("travel")
 			return netrun.travel(params)
 		if("preset")
@@ -319,7 +327,7 @@
 	poll_chat()
 	// P13: the entities and activity of the network. Read only while the layer is enabled on this round;
 	// one request in flight keeps it from piling up behind a slow Host.
-	if(netdm_immersion_enabled() && !life_pending && pending < NETDM_SPACE_PENDING && send("life", list("since" = life_since, "limit" = 32), CALLBACK(src, PROC_REF(life_answered))))
+	if(!life_pending && pending < NETDM_SPACE_PENDING && send("life", list("since" = life_since, "limit" = 32), CALLBACK(src, PROC_REF(life_answered))))
 		life_pending = TRUE
 		pending++
 
@@ -757,29 +765,46 @@
 		poll_chat()
 	note("[what]: [status || "нет ответа"][output?["reason"] ? " ([output["reason"]])" : ""][output?["to"] ? " → [output["to"]], [output["arriveIn"]] с" : ""].")
 
-/datum/netdm_space/proc/act_line(line)
+/datum/netdm_space/proc/act_line(line, shell_command = "act", netrun_host)
 	if(!istext(line) || !length(trim(line)) || length_char(line) > 1024)
 		return FALSE
 	line = trim(line)
+	var/stream = SSnetdm_observe.bridge?.stream_id
+	var/operator_session = netrun_host ? netrun?.operator_session : null
+	if(netrun_host && !operator_session)
+		return FALSE
 	var/entry_id = 0
 	var/list/entry
 	// Capture structured answers for service discovery, commands and their replies.
 	if(findtext(line, "api ") == 1 || findtext(line, "invoke ") == 1 || findtext(line, "result ") == 1)
 		entry_id = ++action_serial
 		entry = list("id" = entry_id, "line" = line, "pending" = TRUE, "status" = null,
-			"error" = null, "records" = list())
+			"error" = null, "records" = list(), "operatorSession" = operator_session)
 		action_entries += list(entry)
 		if(length(action_entries) > NETDM_SPACE_ACTION_ENTRIES)
 			var/list/oldest = action_entries[1]
 			action_queries -= "[oldest["id"]]"
 			action_entries.Cut(1, 2)
-	var/queued = send("act", list("line" = line), CALLBACK(src, PROC_REF(acted), line, entry_id, SSnetdm_observe.bridge?.stream_id))
+	var/queued
+	if(netrun_host)
+		queued = netrun.send_service_command(netrun_host, line, CALLBACK(src, PROC_REF(netrun_service_answered), operator_session, line, entry_id, stream))
+	else
+		queued = send(shell_command, list("line" = line), CALLBACK(src, PROC_REF(acted), line, entry_id, stream))
 	if(!queued && entry)
 		entry["pending"] = FALSE
 		entry["status"] = "refused"
 		entry["error"] = "Запрос не принят сетевым транспортом."
 		SStgui.update_uis(src)
 	return queued
+
+/datum/netdm_space/proc/netrun_service_answered(operator_session, line, entry_id, stream, list/reply)
+	if(operator_session != netrun?.operator_session || stream != SSnetdm_observe.bridge?.stream_id)
+		return
+	var/list/output = reply?["result"]
+	if(!reply?["ok"] || !islist(output))
+		output = list("status" = "refused", "error" = reply?["error"] || "нет ответа")
+	SSnetdm_observe.integration(/datum/netdm_diagnostics).line_answered(CALLBACK(src, PROC_REF(acted), line, entry_id, stream), output)
+	SStgui.update_uis(src)
 
 /datum/netdm_space/proc/acted(line, entry_id, stream, list/output)
 	var/status = output?["status"]
@@ -833,7 +858,8 @@
 	if(!stream || stream != SSnetdm_observe.bridge?.stream_id)
 		delivery["state"] = "unknown"
 		return
-	action_queries[key] = list("delivery" = delivery, "stream" = stream, "deadline" = world.time + NETDM_SPACE_ACTION_WAIT, "next_query" = world.time)
+	action_queries[key] = list("delivery" = delivery, "stream" = stream, "operatorSession" = entry["operatorSession"],
+		"deadline" = world.time + NETDM_SPACE_ACTION_WAIT, "next_query" = world.time)
 
 /datum/netdm_space/proc/check_action_delivery()
 	var/stream = SSnetdm_observe.bridge?.stream_id
@@ -841,6 +867,9 @@
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 	for(var/key in action_queries)
 		var/list/query = action_queries[key]
+		if(query["operatorSession"] && query["operatorSession"] != netrun?.operator_session)
+			action_queries -= key
+			continue
 		if(query["stream"] != stream || world.time >= query["deadline"])
 			var/list/delivery = query["delivery"]
 			finish_action_delivery(key, query["stream"] == stream && delivery["state"] == "applied" ? "applied" : "unknown", "no_answer")
@@ -852,7 +881,8 @@
 
 /datum/netdm_space/proc/action_delivery_answered(key, list/reply)
 	var/list/query = action_queries[key]
-	if(!query || query["stream"] != SSnetdm_observe.bridge?.stream_id)
+	if(!query || query["stream"] != SSnetdm_observe.bridge?.stream_id || \
+		(query["operatorSession"] && query["operatorSession"] != netrun?.operator_session))
 		return
 	var/list/status = reply?["result"]?["value"]
 	var/list/delivery = query["delivery"]
@@ -860,7 +890,10 @@
 		if("not_applied")
 			finish_action_delivery(key, "not_delivered", status["outcomeReason"])
 		if("rejected_by_world")
-			finish_action_delivery(key, "rejected", status["outcomeReason"])
+			if(!query["operatorSession"] || (status["result"] == "delivered" && !status["resultReason"]))
+				finish_action_delivery(key, "rejected", status["outcomeReason"])
+			else if((status["result"] in list("failed", "none")) || status["resultReason"])
+				finish_action_delivery(key, "unknown", status["resultReason"] || "no_answer")
 		if("unknown")
 			finish_action_delivery(key, "unknown", status["outcomeReason"])
 		if("applied")
@@ -907,7 +940,7 @@
 
 /datum/netdm_space/proc/active_camera_console(mob/living/user)
 	var/obj/machinery/computer/security/console = actor?.physical_device()
-	if(!istype(console) || !istype(user) || !user.client || !netdm_cameras_enabled() || !actor.can_submit())
+	if(!istype(console) || !istype(user) || !user.client || !netdm_cameras_enabled(console) || !actor.can_submit())
 		return null
 	if(!(REF(user) in console.netdm_camera_viewers) || console.ui_status(user, console.ui_state(user)) != UI_INTERACTIVE)
 		return null
@@ -969,14 +1002,14 @@
 	return TRUE
 
 /datum/netdm_space/proc/airlock_for_service(instance)
-	var/datum/weakref/door_ref = SSnetdm_observe?.doors?.by_instance[instance]
+	var/datum/weakref/door_ref = SSnetdm_observe?.integration(/datum/netrun_door_service)?.by_instance[instance]
 	var/obj/machinery/door/airlock/door = door_ref?.resolve()
 	return istype(door) ? door : null
 
 /datum/netdm_space/proc/prepare_machine_command(kind, instance, mob/living/operator, atom/target, list/fields)
 	var/datum/node = actor?.network_node()
 	var/datum/netdm_service_endpoint/endpoint = node ? SSnetdm_observe.services?.by_node[node] : null
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
 	if(!endpoint?.attached_node || !diagnostics || length(diagnostics.machine_actions) >= NETDM_SPACE_ACTION_LIMIT)
 		machine_command = list("kind" = kind, "instance" = instance, "status" = "not_delivered",
 			"reason" = endpoint?.attached_node ? "busy" : "offline") + fields
@@ -991,7 +1024,7 @@
 	if(!send(protocol, arguments, CALLBACK(src, PROC_REF(machine_accepted), request)))
 		finish_machine_command("not_delivered", "busy")
 		return
-	SSnetdm_observe.diagnostics.machine_actions[request["ticket"]] = request
+	SSnetdm_observe.integration(/datum/netdm_diagnostics).machine_actions[request["ticket"]] = request
 
 /datum/netdm_diagnostics/proc/claim_machine_action(list/item, atom/target, list/payload, kind, field)
 	var/ticket = payload?["ticket"]
@@ -1086,7 +1119,7 @@
 
 /datum/netdm_space/proc/forget_machine_ticket()
 	if(machine_command?["ticket"])
-		var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe?.diagnostics
+		var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe?.integration(/datum/netdm_diagnostics)
 		if(diagnostics)
 			diagnostics.machine_actions -= machine_command["ticket"]
 
@@ -1221,7 +1254,7 @@
 			update_alarm_watch(null)
 		return
 	var/operation = alarm_request["operation"]
-	var/list/sample = operation ? SSnetdm_observe.telemetry?.take_alarm_result(operation, alarm_request["instance"],
+	var/list/sample = operation ? SSnetdm_observe.integration(/datum/netrun_atmos_telemetry)?.take_alarm_result(operation, alarm_request["instance"],
 		alarm_request["recipient"], alarm_request["generation"]) : null
 	if(sample)
 		var/instance = alarm_request["instance"]
@@ -1252,6 +1285,15 @@
 	var/list/netrun_data = netrunner?.ui_data(user)
 	if(netrun_data && !shell_presence_known())
 		netrun_data["ready"] = FALSE
+	var/list/terminal_entries = list()
+	var/list/netrun_entries = list()
+	for(var/list/entry in action_entries)
+		if(!entry["operatorSession"])
+			terminal_entries += list(entry)
+		else if(entry["operatorSession"] == netrunner?.operator_session)
+			netrun_entries += list(entry)
+	if(netrun_data)
+		netrun_data["serviceEntries"] = netrun_entries
 	var/list/levels = list()
 	for(var/key in items)
 		var/list/fields = items[key]
@@ -1328,8 +1370,9 @@
 		// The UI can identify a visit across missed polls without receiving its write scope.
 		chat_data = list("node" = chat_node, "channel" = chat_channel, "visit" = chat_channel ? "channel" : md5(chat_scope), "received" = chat_received,
 			"messages" = chat_messages, "status" = chat_status)
-	return list("title" = actor?.title() || "нет связи", "access" = access, "entityRole" = !!actor?.is_entity_role(), "z" = z, "levels" = levels,
+	return list("title" = actor?.title() || "нет связи", "access" = access, "entityRole" = !!actor?.is_entity_role(), "z" = z, "levels" = levels, "worldTime" = world.time,
 		"terminal" = access["terminal"] ? actor?.terminal_data(user) : null,
+		"stationControls" = !!(access["terminal"] && istype(actor?.network_node(), /datum/netdm_terminal_operator) && actor?.can_submit()),
 		"nodes" = nodes, "stale" = stale_nodes, "edges" = edges, "down" = down, "services" = services, "presence" = presence, "hostNode" = host,
 		"otherPresences" = occupants_on_level,
 		"immersionReason" = immersed_reason,
@@ -1337,7 +1380,7 @@
 		"life" = islist(presence) ? life : list(), "incidents" = islist(presence) ? (SSnetdm_observe?.netdm_incidents || list()) : list(), "hack" = list("status" = hack_status, "code" = hack_code, "target" = hack_target, "remaining" = max(0, (hack_expires - world.time) / (1 SECONDS)), "keys" = hack_keys, "masked" = hack_masked), "persona" = islist(presence) ? list("name" = presence["personaName"], "signature" = presence["personaSignature"], "status" = presence["personaStatus"], "role" = presence["personaRole"], "colour" = text2num("[presence["personaColour"]]")) : null,
 		"chat" = chat_data,
 		"netrun" = netrun_data,
-		"log" = log, "actionEntries" = action_entries, "revision" = revision, "alarmPending" = !!alarm_request, "alarmWatch" = watch_data,
+		"log" = log, "actionEntries" = terminal_entries, "revision" = revision, "alarmPending" = !!alarm_request, "alarmWatch" = watch_data,
 		"routePreview" = route_preview, "machineCommand" = command_data)
 
 /datum/netdm_space/ui_act(action, list/params, datum/tgui/ui, datum/ui_state/state)
@@ -1368,6 +1411,7 @@
 		"clear_route_preview" = list(PROC_REF(clear_route_preview)),
 		"abort_move" = list(PROC_REF(abort_move)),
 		"act" = list(PROC_REF(act_from_ui), "line"),
+		"service_command" = list(PROC_REF(service_command_from_ui), "line"),
 		"terminal" = list(PROC_REF(terminal_from_ui), "command", "params", NETDM_UI_USER),
 		"device_action" = list(PROC_REF(device_action), "instance", "command", NETDM_UI_USER),
 		"select_camera" = list(PROC_REF(select_camera), "instance", NETDM_UI_USER),
@@ -1396,7 +1440,7 @@
 		return FALSE
 	var/list/access = workspace_access()
 	switch(action)
-		if("terminal", "device_action", "select_camera", "machine_alert")
+		if("terminal", "service_command", "device_action", "select_camera", "machine_alert")
 			if(!access["terminal"])
 				return FALSE
 		if("immerse")
@@ -1430,6 +1474,9 @@
 
 /datum/netdm_space/proc/act_from_ui(line)
 	return act_line("[line]")
+
+/datum/netdm_space/proc/service_command_from_ui(line)
+	return act_line(line, "run")
 
 /datum/netdm_space/proc/terminal_from_ui(command, params, mob/user)
 	return actor?.terminal_action(command, params, user) || FALSE

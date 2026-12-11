@@ -88,7 +88,18 @@
 		toggle_cam()
 
 	alarm_manager = new(src)
-	netdm_register_camera_node(src, offers_feed = TRUE)
+
+/obj/machinery/camera/InitNetNode()
+	if(!netdm_cameras_enabled(src))
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.camera", "camera")
+	if(!node)
+		return FALSE
+	node.offer("camera.access", "camera.access", list(
+		"acquire" = PROC_REF(netdm_acquire_feed),
+		"diagnose" = PROC_REF(netdm_diagnose),
+	), prefix = "camera")
+	return node
 
 /obj/machinery/camera/connect_to_shuttle(obj/docking_port/mobile/port, obj/docking_port/stationary/dock, idnum, override=FALSE)
 	for(var/i in network)

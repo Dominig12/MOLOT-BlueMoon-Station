@@ -85,12 +85,12 @@
 
 /datum/techweb_node/proc/get_price(datum/techweb/host)
 	if(host)
-		var/list/actual_costs = research_costs
+		var/list/actual_costs = research_costs.Copy()
 		if(host.boosted_nodes[id])
 			var/list/L = host.boosted_nodes[id]
 			for(var/i in L)
 				if(actual_costs[i])
-					actual_costs[i] -= L[i]
+					actual_costs[i] = max(0, actual_costs[i] - L[i])
 		return actual_costs
 	else
 		return research_costs

@@ -70,18 +70,22 @@
 	if(!islist(req_access)) //something's very wrong
 		return TRUE
 
-	if(!req_access.len && !length(req_one_access))
+	return access_list_matches(access_list, req_access, req_one_access)
+
+/// Match an explicit access policy against the access list of a credential.
+/proc/access_list_matches(list/access_list, list/required_access, list/one_of_access)
+	if(!length(required_access) && !length(one_of_access))
 		return TRUE
 
-	if(!length(access_list) || !islist(access_list))
+	if(!islist(access_list) || !length(access_list))
 		return FALSE
 
-	for(var/req in req_access)
+	for(var/req in required_access)
 		if(!(req in access_list)) //doesn't have this access
 			return FALSE
 
-	if(length(req_one_access))
-		for(var/req in req_one_access)
+	if(length(one_of_access))
+		for(var/req in one_of_access)
 			if(req in access_list) //has an access from the single access list
 				return TRUE
 		return FALSE

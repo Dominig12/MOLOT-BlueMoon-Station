@@ -40,7 +40,7 @@
 /datum/netdm_space_actor/proc/shell_provider()
 	return null
 
-/datum/netdm_space_actor/proc/send_guard()
+/datum/netdm_space_actor/proc/send_guard(command)
 	return CALLBACK(src, PROC_REF(can_submit))
 
 /// Always use the original Host command path and an endpoint-specific guard.
@@ -49,10 +49,10 @@
 		return FALSE
 	var/datum/node = network_node()
 	var/provider = shell_provider()
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe?.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe?.integration(/datum/netdm_diagnostics)
 	if(!node || !provider || !diagnostics)
 		return FALSE
-	return diagnostics.queue_shell_request(node, provider, command, arguments, on_answer, can_send || send_guard())
+	return diagnostics.queue_shell_request(node, provider, command, arguments, on_answer, can_send || send_guard(command))
 
 /datum/netdm_space_actor/ui_host(mob/user)
 	return src
@@ -105,7 +105,7 @@
 		return
 	if(last_presence && last_presence["state"] != "ended" && last_presence["status"] != "none")
 		space.send("detach", list("note" = "window"),
-			CALLBACK(SSnetdm_observe.diagnostics, TYPE_PROC_REF(/datum/netdm_diagnostics, space_ignored)))
+			CALLBACK(SSnetdm_observe.integration(/datum/netdm_diagnostics), TYPE_PROC_REF(/datum/netdm_diagnostics, space_ignored)))
 
 /**
  * Compatibility adapter for an ordinary APC, PDA, console or implant terminal.
@@ -143,8 +143,8 @@
 /datum/netdm_space_actor/terminal/shell_provider()
 	return terminal?.shell_provider()
 
-/datum/netdm_space_actor/terminal/send_guard()
-	return terminal?.send_guard() || ..()
+/datum/netdm_space_actor/terminal/send_guard(command)
+	return terminal?.send_guard(command) || ..()
 
 /datum/netdm_space_actor/terminal/ui_host(mob/user)
 	return terminal?.ui_host(user) || src
@@ -199,7 +199,7 @@
 	if(!istype(user) || !user.client || user.stat || user.incapacitated() || !can_submit() || ui_status(user, ui_state(user)) != UI_INTERACTIVE)
 		return FALSE
 	var/obj/machinery/power/apc/apc = physical_device()
-	return !istype(apc) || SSnetdm_observe.diagnostics?.terminal_access(apc, user)
+	return !istype(apc) || SSnetdm_observe.integration(/datum/netdm_diagnostics)?.terminal_access(apc, user)
 
 /datum/netdm_space_actor/terminal/on_window_close(datum/netdm_space/space, list/last_presence)
 	if(window != space)
@@ -219,7 +219,7 @@ GLOBAL_DATUM(netdm_player_entity, /datum/netdm_space_actor/entity)
 /// The entity's entry endpoint uses the published APC wire ID and has its own Host identity.
 /datum/netdm_apc_operator/entity/authorized()
 	var/mob/dead/netdm_entity/controller = user_ref?.resolve()
-	return !QDELETED(src) && !QDELETED(apc_ref?.resolve()) && controller?.client && \
+	return !QDELETED(src) && shell_provider() && controller?.client && \
 		controller.client == operator_client && operator_client.mob == controller
 
 /datum/netdm_space_actor/entity
@@ -230,9 +230,9 @@ GLOBAL_DATUM(netdm_player_entity, /datum/netdm_space_actor/entity)
 /datum/netdm_space_actor/entity/New(mob/dead/netdm_entity/controller, obj/machinery/power/apc/apc, client/owner)
 	. = ..()
 	controller_ref = WEAKREF(controller)
-	entry = new(SSnetdm_observe.diagnostics, null, apc, controller)
+	entry = new(SSnetdm_observe.integration(/datum/netdm_diagnostics), null, apc, controller)
 	entry.operator_client = owner
-	if(!SSnetdm_observe.services?.endpoint_for(entry))
+	if(!entry.shell_provider() || !SSnetdm_observe.services?.endpoint_for(entry))
 		QDEL_NULL(entry)
 
 /datum/netdm_space_actor/entity/Destroy()
@@ -263,7 +263,7 @@ GLOBAL_DATUM(netdm_player_entity, /datum/netdm_space_actor/entity)
 	return entry
 
 /datum/netdm_space_actor/entity/shell_provider()
-	return entry?.apc_ref?.resolve()
+	return entry?.shell_provider()
 
 /datum/netdm_space_actor/entity/title()
 	return "Сетевая сущность"
@@ -370,8 +370,9 @@ GLOBAL_DATUM(netdm_player_entity, /datum/netdm_space_actor/entity)
 
 /obj/effect/mob_spawn/netdm_entity/can_latejoin()
 	var/obj/machinery/power/apc/apc = entry_ref?.resolve()
+	var/datum/component/netdm_node/node = apc?.GetComponent(/datum/component/netdm_node)
 	return SSticker?.IsRoundInProgress() && SSnetdm_observe?.published && QDELETED(GLOB.netdm_player_entity) && \
-		!QDELETED(apc) && SSnetdm_observe.apc_node_id(apc) && apc.netdm_state() == NETDM_STATE_UP
+		SSnetdm_observe.services?.node_id(node) && apc.netdm_state() == NETDM_STATE_UP
 
 /obj/effect/mob_spawn/netdm_entity/allow_spawn(mob/user, silent = FALSE)
 	if(!can_latejoin() || !user?.client || !user.ckey || user.key[1] == "@" || is_antag_training_atom(user))
@@ -434,6 +435,8 @@ GLOBAL_DATUM(netdm_player_entity, /datum/netdm_space_actor/entity)
 	for(var/obj/machinery/power/apc/apc as anything in GLOB.apcs_list)
 		if(QDELETED(apc) || !is_station_level(apc.z) || is_antag_training_atom(apc) || \
 				!SSnetdm_observe.apc_node_id(apc) || apc.netdm_state() != NETDM_STATE_UP)
+			continue
+		if(!apc.GetComponent(/datum/component/netdm_node))
 			continue
 		var/obj/effect/mob_spawn/netdm_entity/spawner = new(null)
 		spawner.entry_ref = WEAKREF(apc)

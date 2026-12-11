@@ -46,7 +46,6 @@
 
 /datum/netdm_diagnostics/setup(datum/netdm_service_lane/lane)
 	RegisterSignal(lane, COMSIG_NETDM_ENDPOINT_ATTACHED, PROC_REF(on_endpoint_attached))
-	lane.dispatcher.allow_result("link_state", new /datum/netdm_effect_handler/network_link_state, "network.diagnostics")
 	lane.dispatcher.allow("network.link_state", new /datum/netdm_effect_handler/network_link_event)
 	lane.dispatcher.allow_result("services", new /datum/netdm_effect_handler/network_query_page, "network.query")
 	lane.dispatcher.allow_result("schema", new /datum/netdm_effect_handler/network_query_page, "network.query")
@@ -90,14 +89,15 @@
 	set src in oview(1)
 	if(!usr || !SSnetdm_observe?.observing())
 		return
-	SSnetdm_observe.diagnostics?.inspect(src, usr)
+	SSnetdm_observe.integration(/datum/netdm_diagnostics)?.inspect(src, usr)
 
 /// Asks the APC's network module. Returns TRUE when the click was taken, also when it only tells why not.
 /datum/netdm_diagnostics/proc/inspect(obj/machinery/power/apc/apc, mob/user)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 	if(!lane || !SSnetdm_observe.published)
 		return FALSE
-	if(!SSnetdm_observe.apc_node_id(apc))
+	var/datum/component/netdm_node/node = apc?.GetComponent(/datum/component/netdm_node)
+	if(!lane.node_id(node))
 		tell(user, span_warning("Сетевой модуль этого АПЦ не входит в карту сети."))
 		return TRUE
 	counters["asked"]++
@@ -109,12 +109,10 @@
 	if(length(pending) >= NETDM_DIAGNOSTICS_PENDING)
 		tell(user, span_warning("Диагностика занята, повторите позже."))
 		return TRUE
-	var/datum/netdm_service_endpoint/endpoint = lane.endpoint_for(apc)
-	if(!endpoint)
+	var/instance = node.offer("network.diagnostics", "network.link_state", prefix = "netdiag")
+	if(!instance)
 		return FALSE
-	var/instance = "netdiag.[endpoint.id]"
-	lane.offer(apc, instance, "network.diagnostics", "network.link_state", 1)
-	pending["nd-[++serial]"] = list("apc" = WEAKREF(apc), "user" = user ? WEAKREF(user) : null, "instance" = instance,
+	pending["nd-[++serial]"] = list("node" = WEAKREF(node), "user" = user ? WEAKREF(user) : null, "instance" = instance,
 		"deadline" = world.time + NETDM_DIAGNOSTICS_TIMEOUT, "sent" = FALSE)
 	tell(user, span_notice("Запрос к сетевому модулю АПЦ..."))
 	return TRUE
@@ -127,15 +125,16 @@
  */
 /datum/netdm_diagnostics/proc/watch(datum/watcher, obj/machinery/power/apc/apc)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-	if(!lane || !SSnetdm_observe.apc_node_id(apc))
+	var/datum/component/netdm_node/node = apc?.GetComponent(/datum/component/netdm_node)
+	if(!lane?.node_id(node))
 		return null
-	var/datum/netdm_service_endpoint/endpoint = lane.endpoint_for(apc)
+	var/datum/netdm_service_endpoint/endpoint = node.endpoint()
 	if(!endpoint)
 		return null
 	var/instance = "netdiag.[endpoint.id]"
 	if(isnull(link_states[instance]) && length(link_states) >= NETDM_DIAGNOSTICS_WATCHED)
 		return null
-	lane.offer(apc, instance, "network.diagnostics", "network.link_state", 1)
+	node.offer("network.diagnostics", "network.link_state", instance = instance)
 	if(!lane.want(watcher, "links.[endpoint.id]", instance, "network.link_state", 1, "full"))
 		return null
 	if(isnull(link_states[instance]))
@@ -195,15 +194,14 @@
 
 /datum/netdm_diagnostics/proc/queue_query(datum/asker, obj/machinery/power/apc/apc, command, list/arguments, datum/callback/on_answer)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-	if(!lane || QDELETED(asker) || !on_answer || !SSnetdm_observe.apc_node_id(apc) || length(queries) >= NETDM_DIAGNOSTICS_PENDING)
+	var/datum/component/netdm_node/node = apc?.GetComponent(/datum/component/netdm_node)
+	if(!lane?.node_id(node) || QDELETED(asker) || !on_answer || length(queries) >= NETDM_DIAGNOSTICS_PENDING)
 		return FALSE
-	var/datum/netdm_service_endpoint/endpoint = lane.endpoint_for(apc)
-	if(!endpoint)
+	var/instance = node.offer("network.query", "query.directory", prefix = "netquery")
+	if(!instance)
 		return FALSE
-	var/instance = "netquery.[endpoint.id]"
-	lane.offer(apc, instance, "network.query", "query.directory", 1)
 	counters["queries"]++
-	queries["nq-[++serial]"] = list("asker" = WEAKREF(asker), "provider" = WEAKREF(apc), "instance" = instance, "command" = command,
+	queries["nq-[++serial]"] = list("asker" = WEAKREF(asker), "provider" = WEAKREF(node), "instance" = instance, "command" = command,
 		"arguments" = arguments, "callback" = on_answer, "deadline" = world.time + NETDM_DIAGNOSTICS_TIMEOUT, "sent" = FALSE)
 	return TRUE
 
@@ -214,15 +212,16 @@
  */
 /datum/netdm_diagnostics/proc/watch_services(datum/watcher, obj/machinery/power/apc/apc)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-	if(!lane || !SSnetdm_observe.apc_node_id(apc))
+	var/datum/component/netdm_node/node = apc?.GetComponent(/datum/component/netdm_node)
+	if(!lane?.node_id(node))
 		return null
-	var/datum/netdm_service_endpoint/endpoint = lane.endpoint_for(apc)
+	var/datum/netdm_service_endpoint/endpoint = node.endpoint()
 	if(!endpoint)
 		return null
 	var/instance = "netquery.[endpoint.id]"
 	if(isnull(directory_states[instance]) && length(directory_states) >= NETDM_DIAGNOSTICS_DIRECTORIES)
 		return null
-	lane.offer(apc, instance, "network.query", "query.directory", 1)
+	node.offer("network.query", "query.directory", instance = instance)
 	if(!lane.want(watcher, "directory.[endpoint.id]", instance, "query.directory", 1, "full"))
 		return null
 	if(isnull(directory_states[instance]))
@@ -258,7 +257,7 @@
 			continue
 		if(!lane?.ready(provider, query["instance"]))
 			continue
-		if(lane.invoke(asker, query["instance"], query["command"], key, query["arguments"], CALLBACK(src, PROC_REF(query_accepted), key)))
+		if(lane.request(asker, query["instance"], query["command"], key, query["arguments"], CALLBACK(src, PROC_REF(query_accepted), key), command_access = query["command_access"]))
 			query["sent"] = TRUE
 
 /datum/netdm_diagnostics/proc/query_accepted(key, list/entry, list/reply)
@@ -279,7 +278,10 @@
 	var/key = query_operations["[item["operationId"]]"]
 	var/list/query = queries[key]
 	var/list/payload = item["payload"]
-	if(!query || query["command"] != item["command"] || query["instance"] != item["instance"] || !islist(payload))
+	if(!query || query["command"] != item["command"] || query["instance"] != item["instance"])
+		return TRUE
+	if(item["outcome"] == "rejected_by_world" || !islist(payload))
+		finish_query(key, list("status" = "refused", "reason" = item["reason"] || "invalid_result", "items" = list()))
 		return TRUE
 	if(query["command"] != "services")
 		finish_query(key, payload)
@@ -313,15 +315,15 @@
 		return
 	for(var/key in pending.Copy())
 		var/list/request = pending[key]
-		var/datum/weakref/apc_ref = request["apc"]
-		var/obj/machinery/power/apc/apc = apc_ref.resolve()
-		if(QDELETED(apc) || world.time > request["deadline"])
-			finish(key, apc ? span_warning("Сетевой модуль АПЦ не отвечает: нет питания, неисправен или нет связи.") : null)
+		var/datum/weakref/node_ref = request["node"]
+		var/datum/component/netdm_node/node = node_ref.resolve()
+		if(QDELETED(node) || world.time > request["deadline"])
+			finish(key, span_warning("Сетевой модуль АПЦ не отвечает: нет питания, неисправен или нет связи."))
 			counters["no_answer"]++
 			continue
-		if(request["sent"] || !lane?.ready(apc, request["instance"]))
+		if(request["sent"] || !lane?.ready(node, request["instance"]))
 			continue
-		if(lane.invoke(apc, request["instance"], "link_state", key, list("reason" = "inspect"), CALLBACK(src, PROC_REF(accepted), key)))
+		if(node.request_service(request["instance"], "link_state", key, list("reason" = "inspect"), CALLBACK(src, PROC_REF(accepted), key)))
 			request["sent"] = TRUE
 
 /datum/netdm_diagnostics/proc/accepted(key, list/entry, list/reply)
@@ -383,24 +385,23 @@
 	if(user)
 		to_chat(user, text)
 
-/datum/netdm_diagnostics/proc/state()
+/datum/netdm_diagnostics/state()
 	return "diagnostics asked=[counters["asked"]] answered=[counters["answered"]] no_answer=[counters["no_answer"]] \
 		refused=[counters["refused"]] pending=[length(pending)] watched=[length(link_states)] events=[counters["events"]] \
 		queries=[counters["queries"]] pages=[counters["pages"]] directories=[length(directory_states)]/[counters["directory_events"]]"
 
-/datum/netdm_effect_handler/network_link_state/apply(datum/target, list/item)
-	if(!istype(target, /obj/machinery/power/apc) || !SSnetdm_observe.diagnostics)
-		return "not_an_apc"
-	return SSnetdm_observe.diagnostics.answered(target, item)
+/obj/machinery/power/apc/proc/netdm_receive_link_state(list/item)
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
+	return diagnostics.answered(src, item)
 
 /datum/netdm_effect_handler/network_directory_event/apply(datum/target, list/item)
-	return SSnetdm_observe.diagnostics ? SSnetdm_observe.diagnostics.directory_event(item) : "no_diagnostics"
+	return SSnetdm_observe.integration(/datum/netdm_diagnostics) ? SSnetdm_observe.integration(/datum/netdm_diagnostics).directory_event(item) : "no_diagnostics"
 
 /datum/netdm_effect_handler/network_query_page/apply(datum/target, list/item)
-	return SSnetdm_observe.diagnostics ? SSnetdm_observe.diagnostics.query_answered(item) : "no_diagnostics"
+	return SSnetdm_observe.integration(/datum/netdm_diagnostics) ? SSnetdm_observe.integration(/datum/netdm_diagnostics).query_answered(item) : "no_diagnostics"
 
 /datum/netdm_effect_handler/network_link_event/apply(datum/target, list/item)
-	return SSnetdm_observe.diagnostics ? SSnetdm_observe.diagnostics.link_event(item) : "no_diagnostics"
+	return SSnetdm_observe.integration(/datum/netdm_diagnostics) ? SSnetdm_observe.integration(/datum/netdm_diagnostics).link_event(item) : "no_diagnostics"
 
 #undef NETDM_DIAGNOSTICS_WATCHED
 #undef NETDM_DIAGNOSTICS_DIRECTORIES

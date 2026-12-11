@@ -1,5 +1,6 @@
 import { BooleanLike } from 'common/react';
 
+import type { DeviceEntry } from '../NetdmDeviceState';
 import { parseView } from '../NetdmTopology/model';
 import type { SceneNetrunData, SceneNetrunPacket, SceneNetrunStep } from '../NetdmTopology/scene';
 
@@ -50,6 +51,7 @@ export type HostView = {
   name: string;
   node: number | string;
   hostClass: string;
+  endpointType?: string | null;
   level: string;
   confidence: number;
   ageMs: number;
@@ -61,6 +63,7 @@ export type HostView = {
   /** The host's own alert level (§9.3). Absent in older projections, so it stays optional. */
   alert?: string;
   services?: string[];
+  serviceInstances?: Record<string, string> | null;
 };
 
 /** One declared action: cost, cooldown and documentation come from the same descriptor the server uses. */
@@ -279,8 +282,10 @@ export type Panel = {
 export type Data = { panel: Panel | null; error: string | null; notice: string | null };
 
 export type PlayerData = Data & {
+  operatorActions?: string[] | null;
   entryHost?: number | string | null;
   ready?: boolean | 0 | 1 | null;
+  serviceEntries?: DeviceEntry[] | null;
 };
 
 export type TabKey = 'network' | 'traffic' | 'hosts' | 'programs' | 'life' | 'agents' | 'events';

@@ -423,7 +423,7 @@ GLOBAL_LIST_EMPTY(record_photos_in_flight)
 	var/fine_timer_id = null
 	var/fine_issued_by = ""
 
-/datum/data/crime/proc/alert_fine_owner(mob/sender, atom/source, target_name, message)
+/datum/data/crime/proc/alert_fine_owner(mob/sender, obj/machinery/source, target_name, message)
 	message = replacetext(message, "—", "-")
 	var/list/datum/computer_file/program/messenger/target_messengers = list()
 	for(var/obj/item/modular_computer/pda/pda_device in GLOB.PDAs)
@@ -472,8 +472,9 @@ GLOBAL_LIST_EMPTY(record_photos_in_flight)
 	signal.data["reject"] = FALSE
 	signal.send_to_receivers()
 	if(!signal.data["done"])
-		signal.broadcast()
-		signal.mark_done()
+		if(sender)
+			to_chat(sender, span_warning("Уведомление о штрафе не отправлено. Сервер сообщений недоступен."))
+		return FALSE
 	if(sender)
 		sender.log_message("(PDA: Штрафной Сервер) sent \"[message]\" to [signal.format_target()]", LOG_PDA)
 	return TRUE

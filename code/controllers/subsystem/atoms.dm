@@ -141,6 +141,7 @@ SUBSYSTEM_DEF(atoms)
 		if(QDELETED(A))
 			continue
 		A.LateInitialize()
+		init_net_node(A)
 	testing("Late initialized [length(to_late_init)] atoms")
 
 	var/list/to_delete = queued_deletions
@@ -151,6 +152,11 @@ SUBSYSTEM_DEF(atoms)
 
 	testing("[length(to_delete)] atoms were queued for deletion.")
 
+/datum/controller/subsystem/atoms/proc/init_net_node(atom/target)
+	var/atom/movable/device = target
+	if(istype(device) && !QDELETED(device) && (device.flags_1 & INITIALIZED_1))
+		device.InitNetNode()
+
 /// Init this specific atom
 /datum/controller/subsystem/atoms/proc/InitAtom(atom/A, list/arguments)
 	var/the_type = A.type
@@ -159,6 +165,7 @@ SUBSYSTEM_DEF(atoms)
 		return TRUE
 
 	var/start_tick = world.time
+	var/was_initialized = A.flags_1 & INITIALIZED_1
 
 	var/result = A.Initialize(arglist(arguments))
 
@@ -188,6 +195,8 @@ SUBSYSTEM_DEF(atoms)
 	else if(!(A.flags_1 & INITIALIZED_1))
 		BadInitializeCalls[the_type] |= BAD_INIT_DIDNT_INIT
 	else
+		if(!was_initialized && (result == INITIALIZE_HINT_NORMAL || (result == INITIALIZE_HINT_LATELOAD && !arguments[1])))
+			init_net_node(A)
 		SEND_SIGNAL(A,COMSIG_ATOM_AFTER_SUCCESSFUL_INITIALIZE)
 
 	return qdeleted || QDELING(A)

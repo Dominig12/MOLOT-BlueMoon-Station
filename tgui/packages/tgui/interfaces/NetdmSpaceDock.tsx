@@ -56,6 +56,7 @@ export const NetdmSpaceDock = ({ tab, onTab, title, unread, routeActive, activit
               tabIndex={current === item.id ? 0 : -1} title={label}
               onClick={() => onTab(item.id)} onKeyDown={event => handleKey(event, index)}>
               <Icon name={item.icon} />
+              <span className="NetdmDock__tabLabel" aria-hidden="true">{item.label}</span>
               {unreadChat && (
                 <span aria-hidden="true" className="NetdmDock__unread">{unread > 99 ? '99+' : unread}</span>
               )}

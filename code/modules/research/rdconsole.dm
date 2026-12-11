@@ -42,6 +42,8 @@ Nothing else in the console has ID requirements.
 	var/compact = TRUE
 
 	var/research_control = TRUE
+	/// Last complete view returned by the DM research server, and its pending request.
+	var/list/netdm_research
 
 /proc/CallMaterialName(ID)
 	if (istype(ID, /datum/material))
@@ -102,11 +104,33 @@ Nothing else in the console has ID requirements.
 
 /obj/machinery/computer/rdconsole/Initialize(mapload)
 	. = ..()
-	if(. != INITIALIZE_HINT_QDEL)
-		var/datum/component/netdm_node/node = netdm_make_node(src)
-		if(node)
-			SSnetdm_observe.research?.add_console(src, node)
 	SyncRDevices()
+
+/obj/machinery/computer/rdconsole/InitNetNode(endpoint_type = "machine.console.rd")
+	var/datum/component/netdm_node/node = ..(endpoint_type)
+	if(!node)
+		return FALSE
+	node.security = "secure"
+	node.ids = TRUE
+	node.max_presences = 2
+	node.receive_results("research.server", list(
+		"view" = PROC_REF(netdm_research_answered),
+		"research" = PROC_REF(netdm_research_answered),
+		"backup" = PROC_REF(netdm_research_answered),
+		"restore" = PROC_REF(netdm_research_answered),
+	))
+	SSnetdm_observe.integration(/datum/netdm_research_service)?.add_console(src, node)
+	return node
+
+/obj/machinery/computer/rdconsole/robotics/InitNetNode()
+	return ..("machine.console.rd.robotic")
+
+/// Match the accepted request, even if a later request has the same arguments.
+/obj/machinery/computer/rdconsole/proc/netdm_research_pending(list/item, slot = "pending")
+	var/list/pending = netdm_research?[slot]
+	if(pending?["operation"] == "[item["operationId"]]" && pending["command"] == item["command"] && pending["instance"] == item["instance"])
+		return pending
+	return null
 
 /obj/machinery/computer/rdconsole/LateInitialize()
 	. = ..()
@@ -128,6 +152,7 @@ Nothing else in the console has ID requirements.
 		. += span_warning("Не подключена к исследовательской сети. Скопируйте сеть с РнД-сервера мультитулом с пустым буфером и кликните им по консоли.")
 
 /obj/machinery/computer/rdconsole/Destroy()
+	SSnetdm_observe?.integration(/datum/netdm_research_service)?.remove_console(src)
 	if(stored_research)
 		stored_research.consoles_accessing -= src
 	//BLUEMOON ADD: снимаем обратную ссылку у экспериментаторов, привязанных к консоли; очистку linked_console при Destroy самих устройств сохраняет /obj/machinery/rnd/Destroy()
@@ -182,45 +207,9 @@ Nothing else in the console has ID requirements.
 	if(!stored_research)	//BLUEMOON ADD: консоль без подключённой сети
 		say("База данных исследований не подключена! Подключите консоль мультитулом от РнД-сервера.")
 		return FALSE
-	if(!stored_research.available_nodes[id] || stored_research.researched_nodes[id])
-		say("Node unlock failed: Either already researched or not available!")
+	if(locked || !research_control || !is_operational() || !SSnetdm_observe?.integration(/datum/netdm_research_service))
 		return FALSE
-	var/datum/techweb_node/TN = SSresearch.techweb_node_by_id(id)
-	if(!istype(TN))
-		say("Node unlock failed: Unknown error.")
-		return FALSE
-	var/list/price = TN.get_price(stored_research)
-	if(stored_research.can_afford(price))
-		investigate_log("[key_name(user)] researched [id]([json_encode(price)]) on techweb id [stored_research.id].", INVESTIGATE_RESEARCH)
-		if(stored_research == SSresearch.science_tech)
-			SSblackbox.record_feedback("associative", "science_techweb_unlock", 1, list("id" = "[id]", "name" = TN.display_name, "price" = "[json_encode(price)]", "time" = SQLtime()))
-		if(stored_research.research_node_id(id))
-			SSresearch.on_node_researched(id, stored_research)	// Отправка id на упаковку
-			SEND_GLOBAL_SIGNAL(COMSIG_GLOB_RESEARCH_NODE_UNLOCKED, id)	// Запрос синхронизации печатной машинерии с облаком
-			say("Successfully researched [TN.display_name].")
-			var/logname = "Unknown"
-			if(isAI(user))
-				logname = "AI: [user.name]"
-			if(iscarbon(user))
-				var/obj/item/card/id/idcard = user.get_active_held_item()
-				if(istype(idcard))
-					logname = "User: [idcard.registered_name]"
-			if(ishuman(user))
-				var/mob/living/carbon/human/H = user
-				var/obj/item/I = H.wear_id
-				if(istype(I))
-					var/obj/item/card/id/ID = I.GetID()
-					if(istype(ID))
-						logname = "User: [ID.registered_name]"
-			var/i = stored_research.research_logs.len
-			stored_research.research_logs += null
-			stored_research.research_logs[++i] = list(TN.display_name, price["General Research"], logname, "[get_area(src)] ([src.x],[src.y],[src.z])")
-			return TRUE
-		else
-			say("Failed to research node: Internal database error!")
-			return FALSE
-	say("Not enough research points...")
-	return FALSE
+	return SSnetdm_observe.integration(/datum/netdm_research_service).console_research(src, id, user)
 
 /obj/machinery/computer/rdconsole/on_deconstruction()
 	if(linked_destroy)
@@ -250,6 +239,7 @@ Nothing else in the console has ID requirements.
 
 	if(stored_research)
 		stored_research.consoles_accessing -= src
+	netdm_research = null
 	stored_research = new_web
 	stored_research.consoles_accessing[src] = TRUE
 
@@ -296,11 +286,9 @@ Nothing else in the console has ID requirements.
 		"compact" = compact
 	)
 	//BLUEMOON CHANGE: вместо раннего возврата — сериализация без сети идёт с полями по умолчанию
-	if(stored_research)	//консоль без подключённой сети исследований
-		.["researched_designs"] = stored_research.researched_designs
-		.["points"] = stored_research.research_points
-		.["points_last_tick"] = stored_research.last_bitcoins
-		.["web_org"] = stored_research.organization
+	if(SSnetdm_observe?.observing() && SSnetdm_observe.services)
+		.["netdmSpace"] = TRUE
+	SSnetdm_observe?.integration(/datum/netdm_research_service)?.console_ui(src, .)
 
 	if (t_disk)
 		.["t_disk"] = list (
@@ -349,26 +337,6 @@ Nothing else in the console has ID requirements.
 		.["linkedanalyzer"] = FALSE
 
 
-
-	// Serialize all nodes to display
-	//BLUEMOON CHANGE: узлы показываются только при подключённой базе исследований
-	if(stored_research)
-		for(var/v in stored_research.tiers)
-			var/datum/techweb_node/n = SSresearch.techweb_node_by_id(v)
-
-			// Ensure node is supposed to be visible
-			if (stored_research.hidden_nodes[v])
-				continue
-
-			var/costs = n.get_price(stored_research)
-
-			.["nodes"] += list(list(
-				"id" = n.id,
-				"can_unlock" = stored_research.can_afford(costs),
-				"costs" = costs,
-				"tier" = stored_research.tiers[n.id]
-			))
-	//BLUEMOON CHANGE END
 
 /obj/machinery/computer/rdconsole/proc/compress_id(id)
 	if (!id_cache[id])
@@ -449,6 +417,8 @@ Nothing else in the console has ID requirements.
 		return TRUE
 
 	switch (action)
+		if("open_network")
+			return netdm_open_space(usr)
 		if ("toggleLock")
 			if(obj_flags & EMAGGED)
 				to_chat(usr, "<span class='boldwarning'>Security protocol error: Unable to access locking protocols.</span>")
@@ -467,8 +437,6 @@ Nothing else in the console has ID requirements.
 			return TRUE
 		if ("researchNode")
 			if(!research_control)
-				return TRUE
-			if(!stored_research.available_nodes[params["node_id"]])
 				return TRUE
 			research_node(params["node_id"], usr)
 			return TRUE
@@ -492,11 +460,9 @@ Nothing else in the console has ID requirements.
 				d_disk.blueprints[slot] = design
 			return TRUE
 		if ("uploadDesignSlot")
-			if(QDELETED(d_disk))
-				say("No design disk found.")
-				return TRUE
 			var/n = text2num(params["slot"])
-			stored_research.add_design(d_disk.blueprints[n], TRUE)
+			if(n > 0)
+				SSnetdm_observe?.integration(/datum/netdm_research_service)?.console_disk(src, "restore", usr, n)
 			return TRUE
 		if ("clearDesignSlot")
 			if(QDELETED(d_disk))
@@ -521,29 +487,17 @@ Nothing else in the console has ID requirements.
 					return TRUE
 				qdel(t_disk.stored_research)
 				t_disk.stored_research = new
+				t_disk.netdm_disk = null
 				say("Wiping technology disk.")
 			return TRUE
 		if ("uploadDisk")
 			if (params["type"] == RND_DESIGN_DISK)
-				if(QDELETED(d_disk))
-					say("No design disk inserted!")
-					return TRUE
-				for(var/D in d_disk.blueprints)
-					if(D)
-						stored_research.add_design(D, TRUE)
+				SSnetdm_observe?.integration(/datum/netdm_research_service)?.console_disk(src, "restore", usr, 0)
 			if (params["type"] == RND_TECH_DISK)
-				if (QDELETED(t_disk))
-					say("No tech disk inserted!")
-					return TRUE
-				say("Uploading technology disk.")
-				t_disk.stored_research.copy_research_to(stored_research)
+				SSnetdm_observe?.integration(/datum/netdm_research_service)?.console_disk(src, "restore", usr)
 			return TRUE
 		if ("loadTech")
-			if(QDELETED(t_disk))
-				say("No tech disk inserted!")
-				return
-			stored_research.copy_research_to(t_disk.stored_research)
-			say("Downloading to technology disk.")
+			SSnetdm_observe?.integration(/datum/netdm_research_service)?.console_disk(src, "backup", usr)
 			return TRUE
 
 		if ("destroyfortech")

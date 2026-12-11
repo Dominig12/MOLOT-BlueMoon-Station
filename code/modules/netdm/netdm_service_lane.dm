@@ -45,15 +45,13 @@
 	/// Recent delivered events for this endpoint alone; never a station-wide feed.
 	var/list/event_journal = list()
 	var/list/terminal_listeners = list()
-	/// Refused for this attachment: instance or key -> Host reason.
+	/// Refused service registrations for this attachment: instance -> Host reason.
 	var/list/refused = list()
+	var/list/subscription_errors = list()
 	/// key -> world.time before which a refused-for-now subscription is not retried.
 	var/list/retry_at = list()
 	/// key -> current retry delay of that subscription.
 	var/list/retry_delay = list()
-	/// Instance or key -> world.time the request that the Host accepted was sent in this session.
-	/// A publication sent before a subscription was not counted for that subscriber.
-	var/list/acknowledged_at = list()
 	/// Request in flight for this endpoint: one at a time keeps attach, register and subscribe in order.
 	var/busy
 
@@ -64,9 +62,9 @@
 	subscribed.Cut()
 	event_journal.Cut()
 	refused.Cut()
+	subscription_errors.Cut()
 	retry_at.Cut()
 	retry_delay.Cut()
-	acknowledged_at.Cut()
 	busy = null
 
 
@@ -120,7 +118,6 @@
 		"subscribe" = PROC_REF(accept_subscription),
 		"publish" = PROC_REF(accept_submission),
 		"invoke" = PROC_REF(accept_submission),
-		"invoke_effect" = PROC_REF(accept_submission),
 		"status" = PROC_REF(accept_callback),
 		"control" = PROC_REF(accept_callback),
 		"poll" = PROC_REF(accept_poll),
@@ -129,12 +126,12 @@
 	var/datum/netdm_effect_dispatcher/game/dispatcher = new
 	/// endpoint ID -> /datum/netdm_service_endpoint
 	var/list/endpoints = list()
-	/// local endpoint owner (node component, APC or APC operator) -> endpoint
+	/// Local node component or logical operator -> endpoint.
 	var/list/by_node = list()
 	/// Endpoint IDs whose declared state the Host may not have yet. Only these are reconciled: a station
 	/// has hundreds of endpoints (every door and button), and nearly all of them are settled.
 	var/list/unsettled = list()
-	/// Retired APC operator IDs and their generations waiting for detach from a live node.
+	/// Retired endpoints and their generations waiting for detach from a live wire node.
 	var/list/pending_detaches = list()
 	/// request ID -> list("op", ...)
 	var/list/inflight = list()
@@ -158,11 +155,8 @@
 	var/poll_inflight = FALSE
 	/// Until then the inbox is polled every fire: something was sent and a delivery is due.
 	var/hot_until = 0
-	/// instance -> list(endpoint ID -> subscription key): the subscribers to tell when its provider changes.
+	/// Instance -> endpoint ID -> all subscription keys watching that provider.
 	var/list/wanted_by = list()
-	/// instance -> provider changes in this session. A subscribe reply sent before the last change is not trusted:
-	/// the Host drops every subscription with the provider and never moves one to a new provider by itself.
-	var/list/provider_epochs = list()
 	var/list/counters = list("published" = 0, "superseded" = 0, "not_ready" = 0, "refused" = 0,
 		"items" = 0, "acks" = 0, "invoked" = 0, "resubscribed" = 0)
 	/// Diagnostics, real microseconds: the longest pause between inbox polls and the slowest Host reply.
@@ -173,6 +167,8 @@
 	var/max_reply_op
 
 /datum/netdm_service_lane/proc/endpoint_for(datum/node, domain)
+	if(QDELETED(node) || istype(node, /obj/machinery/power/apc))
+		return null
 	var/datum/netdm_service_endpoint/endpoint = by_node[node]
 	if(endpoint)
 		return !domain || endpoint.domain == domain ? endpoint : null
@@ -191,13 +187,13 @@
 	unsettled[id] = TRUE
 	return endpoint
 
-/// The owner used to resolve deliveries: the parent of a device node, the APC, or its operator.
+/// The physical target of a device's deliveries, or the logical operator that receives them.
 /datum/netdm_service_lane/proc/owner_of(datum/node)
 	var/datum/component/netdm_node/component = node
 	return istype(component) ? component.parent : node
 
 /// Declares a service instance offered by the node.
-/datum/netdm_service_lane/proc/offer(datum/component/netdm_node/node, instance, service_type, schema, major, minor = 0, scope = "domain")
+/datum/netdm_service_lane/proc/offer(datum/node, instance, service_type, schema, major, minor = 0, scope = "domain")
 	var/datum/netdm_service_endpoint/endpoint = endpoint_for(node)
 	if(endpoint)
 		endpoint.services[instance] = list("type" = service_type, "schema" = schema, "major" = major, "minor" = minor, "scope" = scope)
@@ -210,25 +206,49 @@
 	if(!endpoint)
 		return null
 	var/list/previous = endpoint.subscriptions[key]
-	if(previous && previous["instance"] != instance)
-		unindex_want(endpoint, key, previous["instance"])
-		endpoint.subscribed -= key
-	endpoint.subscriptions[key] = list("instance" = instance, "schema" = schema, "major" = major, "projection" = projection)
-	unsettled[endpoint.id] = TRUE
-	var/list/wanting = wanted_by[instance]
-	if(!wanting)
-		wanting = list()
-		wanted_by[instance] = wanting
-	wanting[endpoint.id] = key
+	if(previous && !previous["shell"] && previous["instance"] == instance && previous["schema"] == schema && previous["major"] == major && previous["projection"] == projection)
+		return endpoint
+	set_subscription(endpoint, key, list("instance" = instance, "schema" = schema, "major" = major, "projection" = projection))
 	return endpoint
 
-/datum/netdm_service_lane/proc/unindex_want(datum/netdm_service_endpoint/endpoint, key, instance)
-	var/list/wanting = wanted_by[instance]
-	if(!wanting || wanting[endpoint.id] != key)
+/datum/netdm_service_lane/proc/set_subscription(datum/netdm_service_endpoint/endpoint, key, list/declaration)
+	var/list/previous = endpoint.subscriptions[key]
+	if(previous)
+		var/old_instance = previous["instance"]
+		var/list/old_watchers = wanted_by[old_instance]
+		var/list/old_keys = old_watchers[endpoint.id]
+		old_keys -= key
+		if(!length(old_keys))
+			old_watchers -= endpoint.id
+		if(!length(old_watchers))
+			wanted_by -= old_instance
+		endpoint.subscriptions -= key
+		endpoint.event_watches -= key
+	invalidate_subscription(endpoint, key)
+	if(!declaration)
 		return
-	wanting -= endpoint.id
-	if(!length(wanting))
-		wanted_by -= instance
+	var/instance = declaration["instance"]
+	var/list/watchers = wanted_by[instance]
+	if(!watchers)
+		watchers = list()
+		wanted_by[instance] = watchers
+	var/list/keys = watchers[endpoint.id]
+	if(!keys)
+		keys = list()
+		watchers[endpoint.id] = keys
+	keys += key
+	endpoint.subscriptions[key] = declaration
+
+/// A pending ACK belongs to the old declaration or provider, even if the new key has the same spelling.
+/datum/netdm_service_lane/proc/invalidate_subscription(datum/netdm_service_endpoint/endpoint, key)
+	var/list/request = inflight[endpoint.busy]
+	if(request?["op"] == "subscribe" && request["key"] == key)
+		request["obsolete"] = TRUE
+	endpoint.subscribed -= key
+	endpoint.subscription_errors -= key
+	endpoint.retry_at -= key
+	endpoint.retry_delay -= key
+	unsettled[endpoint.id] = TRUE
 
 /// A successful shell watch is a desired network subscription, not only a local UI filter.
 /// Reconciliation uses the existing Host subscribe protocol after a new session/attachment.
@@ -242,19 +262,12 @@
 	// A shell cannot take over a gameplay-owned subscription key.
 	if(previous && !previous["shell"])
 		return FALSE
-	if(previous)
-		unindex_want(endpoint, key, previous["instance"])
-	endpoint.subscriptions[key] = list("instance" = instance, "schema" = schema, "major" = major,
-		"projection" = projection, "mode" = mode, "pending" = max_pending, "shell" = TRUE)
+	set_subscription(endpoint, key, list("instance" = instance, "schema" = schema, "major" = major,
+		"projection" = projection, "mode" = mode, "pending" = max_pending, "shell" = TRUE))
 	endpoint.event_watches[key] = TRUE
 	// The Host already accepted the current subscription. Reconciliation is only needed
 	// when its provider/session is replaced, unless the declared parameters changed.
 	endpoint.subscribed[key] = TRUE
-	var/list/wanting = wanted_by[instance]
-	if(!wanting)
-		wanting = list()
-		wanted_by[instance] = wanting
-	wanting[endpoint.id] = key
 	return TRUE
 
 /// Explicit unwatch revokes both the local view and the desired subscription.
@@ -264,21 +277,20 @@
 		return FALSE
 	var/list/previous = endpoint.subscriptions[key]
 	if(previous && previous["shell"])
-		unindex_want(endpoint, key, previous["instance"])
-		endpoint.subscriptions -= key
-		endpoint.subscribed -= key
-		endpoint.retry_at -= key
-		endpoint.retry_delay -= key
-		endpoint.refused -= key
-	endpoint.event_watches -= key
+		set_subscription(endpoint, key, null)
 	return TRUE
 
-/// The Host removes an endpoint with its world node. An operator's retirement keeps the APC live.
+/// Map nodes and user-operated endpoints can outlive their local attachment.
+/datum/netdm_service_lane/proc/needs_explicit_detach(datum/node)
+	var/datum/component/netdm_node/component = node
+	return istype(node, /datum/netdm_terminal_operator) || (istype(component) && component.mapped_apc)
+
+/// The Host removes an ordinary device endpoint with its wire node.
 /datum/netdm_service_lane/proc/drop(datum/node)
 	var/datum/netdm_service_endpoint/endpoint = by_node[node]
 	if(!endpoint)
 		return
-	if(istype(node, /datum/netdm_terminal_operator))
+	if(needs_explicit_detach(node))
 		var/list/setup = inflight[endpoint.busy]
 		if(endpoint.attached_node || setup?["op"] == "attach")
 			pending_detaches[endpoint.id] = endpoint.generation
@@ -287,32 +299,29 @@
 	for(var/instance in endpoint.registered)
 		provider_changed(instance)
 	SSnetdm_observe?.netrun?.endpoint_retired(endpoint)
-	for(var/key in endpoint.subscriptions)
-		var/list/subscription = endpoint.subscriptions[key]
-		unindex_want(endpoint, key, subscription["instance"])
+	for(var/key in endpoint.subscriptions.Copy())
+		set_subscription(endpoint, key, null)
 	by_node -= node
 	endpoints -= endpoint.id
 	unsettled -= endpoint.id
 	registry.retire(endpoint.id)
 	for(var/instance in endpoint.services)
-		publishes -= instance
+		var/list/entry = publishes[instance]
+		if(entry?["endpoint"] == endpoint)
+			publishes -= instance
 
 /// The provider of an instance left or registered it anew. The Host keeps no subscription across that,
 /// so the subscribers of this lane ask again now; one that is still in place answers as a duplicate.
 /datum/netdm_service_lane/proc/provider_changed(instance)
-	provider_epochs[instance] = (provider_epochs[instance] || 0) + 1
 	var/list/wanting = wanted_by[instance]
 	for(var/id in wanting)
 		var/datum/netdm_service_endpoint/subscriber = endpoints[id]
 		if(!subscriber)
 			continue
-		var/key = wanting[id]
-		subscriber.retry_at -= key
-		subscriber.retry_delay -= key
-		unsettled[id] = TRUE
-		if(subscriber.subscribed[key])
-			subscriber.subscribed -= key
-			counters["resubscribed"]++
+		for(var/key in wanting[id])
+			if(subscriber.subscribed[key])
+				counters["resubscribed"]++
+			invalidate_subscription(subscriber, key)
 
 /// The node's acknowledged wire ID changed or went away: its endpoint attaches anew.
 /datum/netdm_service_lane/proc/node_moved(datum/node)
@@ -325,7 +334,7 @@
 	for(var/id in endpoints)
 		var/datum/netdm_service_endpoint/endpoint = endpoints[id]
 		var/datum/node = endpoint.node
-		if((istype(node, /obj/machinery/power/apc) || istype(node, /datum/netdm_terminal_operator)) && endpoint.attached_node != node_id(node))
+		if(needs_explicit_detach(node) && endpoint.attached_node != node_id(node))
 			unsettled[id] = TRUE
 
 /// True while the instance of this node can publish in the current session.
@@ -348,28 +357,19 @@
 
 /// Queues a command. on_accept receives the entry and the Host reply with the operation; a command
 /// that never left because its node detached meanwhile gets a reply with the error "detached".
-/// timeout_ticks is how long the network may carry it (Host ticks of 100 ms, at most 900).
-/datum/netdm_service_lane/proc/invoke(datum/node, instance, command, idempotency_key, list/arguments, datum/callback/on_accept, timeout_ticks = 50)
+/// Mutating requests use a monotonic intent that survives transport retries (D-035).
+/datum/netdm_service_lane/proc/request(datum/node, instance, command, idempotency_key, list/arguments, datum/callback/on_accept, timeout_ticks = 50, command_access = null, effect = FALSE)
 	var/datum/netdm_service_endpoint/endpoint = by_node[node]
 	if(!endpoint?.attached_node || length(invokes) >= 64)
 		return null
 	var/list/entry = list("endpoint" = endpoint, "generation" = endpoint.generation, "instance" = instance, "command" = command, "key" = idempotency_key,
-		"arguments" = arguments, "callback" = on_accept, "timeout" = timeout_ticks)
+		"arguments" = arguments, "callback" = on_accept, "timeout" = timeout_ticks, "command_access" = command_access)
+	if(effect)
+		entry["intent"] = ++endpoint.effect_serial
 	invokes += list(entry)
 	return entry
 
-/// Queues a D-035 effect call. The intent number is allocated once and survives every retry of the entry.
-/datum/netdm_service_lane/proc/invoke_effect(datum/node, instance, command, idempotency_key, list/arguments, datum/callback/on_accept, timeout_ticks = 50)
-	var/datum/netdm_service_endpoint/endpoint = by_node[node]
-	if(!endpoint?.attached_node || length(invokes) >= 64)
-		return null
-	var/list/entry = list("endpoint" = endpoint, "generation" = endpoint.generation, "instance" = instance, "command" = command,
-		"key" = idempotency_key, "arguments" = arguments, "callback" = on_accept, "timeout" = timeout_ticks,
-		"effect" = TRUE, "intent" = ++endpoint.effect_serial)
-	invokes += list(entry)
-	return entry
-
-/// Queues a research control request; the callback receives the Host reply. FALSE while the queue is full.
+/// Queues a control request; the callback receives the Host reply. FALSE while the queue is full.
 /datum/netdm_service_lane/proc/control(op, list/payload, datum/callback/on_reply)
 	if(length(controls) >= 16)
 		return FALSE
@@ -420,8 +420,11 @@
 /// Node wire ID acknowledged by the Host, or null while it is not in the network.
 /// Operators keep their own endpoint IDs on the physical device's published wire ID.
 /datum/netdm_service_lane/proc/node_id(datum/node)
-	if(istype(node, /obj/machinery/power/apc))
-		return SSnetdm_observe.apc_node_id(node)
+	if(QDELETED(node))
+		return null
+	var/datum/component/netdm_node/component = node
+	if(istype(component) && component.mapped_apc)
+		return SSnetdm_observe.apc_node_id(component.parent)
 	var/datum/netdm_terminal_operator/operator = node
 	if(istype(operator))
 		return operator.wire_node()
@@ -565,7 +568,7 @@
 			list("op" = "register", "endpoint" = endpoint, "instance" = instance)) ? NETDM_LANE_SENT : NETDM_LANE_WAIT
 	. = NETDM_LANE_SETTLED
 	for(var/key in endpoint.subscriptions)
-		if(endpoint.subscribed[key] || endpoint.refused[key])
+		if(endpoint.subscribed[key] || endpoint.subscription_errors[key])
 			continue
 		if(world.time < endpoint.retry_at[key])
 			. = NETDM_LANE_WAIT // A subscription waiting out its retry delay keeps the endpoint in the pass.
@@ -573,8 +576,7 @@
 		var/list/subscription = endpoint.subscriptions[key]
 		return send(bridge.subscribe(endpoint.id, endpoint.generation, key, subscription["instance"], subscription["schema"],
 			subscription["major"], subscription["projection"], subscription["mode"] || "latest_value", subscription["pending"] || 1),
-			list("op" = "subscribe", "endpoint" = endpoint, "key" = key,
-			"instance" = subscription["instance"], "epoch" = provider_epochs[subscription["instance"]])) ? NETDM_LANE_SENT : NETDM_LANE_WAIT
+			list("op" = "subscribe", "endpoint" = endpoint, "key" = key)) ? NETDM_LANE_SENT : NETDM_LANE_WAIT
 
 /datum/netdm_service_lane/proc/send(request_id, list/op)
 	if(!request_id)
@@ -585,7 +587,7 @@
 	op["sent_us"] = netdm_now_us()
 	inflight[request_id] = op
 	var/datum/netdm_service_endpoint/endpoint = op["endpoint"]
-	if(endpoint && op["op"] != "publish" && op["op"] != "invoke" && op["op"] != "invoke_effect")
+	if(endpoint && op["op"] != "publish" && op["op"] != "invoke")
 		endpoint.busy = request_id
 	return TRUE
 
@@ -601,14 +603,9 @@
 			var/datum/callback/on_detached = entry["callback"]
 			on_detached?.Invoke(entry, list("ok" = FALSE, "error" = "detached"))
 			continue
-		var/request_id
-		if(entry["effect"])
-			request_id = bridge.invoke_effect(endpoint.id, endpoint.generation, entry["instance"], entry["command"],
-				entry["key"], entry["arguments"], entry["intent"], entry["timeout"])
-		else
-			request_id = bridge.invoke(endpoint.id, endpoint.generation, entry["instance"], entry["command"],
-				entry["key"], entry["arguments"], entry["timeout"])
-		if(!send(request_id, list("op" = entry["effect"] ? "invoke_effect" : "invoke", "entry" = entry)))
+		var/request_id = bridge.invoke(endpoint.id, endpoint.generation, entry["instance"], entry["command"],
+			entry["key"], entry["arguments"], entry["timeout"], command_access = entry["command_access"], intent = entry["intent"])
+		if(!send(request_id, list("op" = "invoke", "entry" = entry)))
 			invokes.Insert(1, list(entry))
 			return -1
 		entry["sent_us"] = netdm_now_us()
@@ -688,10 +685,9 @@
 /datum/netdm_service_lane/proc/accept_registration(list/op, datum/netdm_service_endpoint/endpoint, list/reply)
 	var/instance = op["instance"]
 	if(!reply["ok"])
-		refuse(endpoint, instance, reply["error"])
+		refuse(endpoint, instance, reply["error"], endpoint.refused)
 		return
 	endpoint.registered[instance] = TRUE
-	endpoint.acknowledged_at[instance] = op["sent_at"]
 	// The service is reachable now, so the game layer may treat the device as a digital host.
 	SSnetdm_observe?.netrun?.service_registered(src, endpoint, instance)
 	// Subscribers waiting out a retry delay for this instance ask now.
@@ -699,17 +695,11 @@
 
 /datum/netdm_service_lane/proc/accept_subscription(list/op, datum/netdm_service_endpoint/endpoint, list/reply)
 	var/key = op["key"]
-	if(op["epoch"] != provider_epochs[op["instance"]])
-		// Both refusals and confirmations may refer to the previous provider. Retry at once.
-		endpoint.retry_delay -= key
+	if(op["obsolete"])
 		return
 	if(reply["ok"])
 		endpoint.subscribed[key] = TRUE
 		endpoint.retry_delay -= key
-		var/list/result = reply["result"]
-		// A duplicate confirms the subscription that was in place since its first request.
-		if(!(islist(result) && result["status"] == "duplicate" && !isnull(endpoint.acknowledged_at[key])))
-			endpoint.acknowledged_at[key] = op["sent_at"]
 		return
 	var/error = reply["error"]
 	if(error == "unknown_service" || error == "unknown_endpoint")
@@ -717,7 +707,7 @@
 		endpoint.retry_delay[key] = delay
 		endpoint.retry_at[key] = world.time + delay
 		return
-	refuse(endpoint, key, error)
+	refuse(endpoint, key, error, endpoint.subscription_errors)
 
 /datum/netdm_service_lane/proc/accept_submission(list/op, datum/netdm_service_endpoint/endpoint, list/reply)
 	var/list/entry = op["entry"]
@@ -730,9 +720,11 @@
 /// unknown operation is refused there rather than being sent to the Host as something else.
 /datum/netdm_service_lane/proc/send_control(datum/netdm_bridge/v1/staged/bridge, list/control)
 	var/op = control[1]
+	if(op == "network_life")
+		return bridge.network_life(control[2])
 	if(copytext(op, 1, 8) == "netrun_")
 		return bridge.netrun(op, control[2])
-	return bridge.research(op, control[2])
+	return null
 
 /datum/netdm_service_lane/proc/accept_callback(list/op, datum/netdm_service_endpoint/endpoint, list/reply)
 	var/datum/callback/on_reply = op["callback"]
@@ -755,8 +747,8 @@
 	if(text2num(page["pending"]) > 0)
 		next_poll = 0
 
-/datum/netdm_service_lane/proc/refuse(datum/netdm_service_endpoint/endpoint, name, reason)
-	endpoint.refused[name] = reason || "refused"
+/datum/netdm_service_lane/proc/refuse(datum/netdm_service_endpoint/endpoint, name, reason, list/errors)
+	errors[name] = reason || "refused"
 	counters["refused"]++
 	SSnetdm_observe.log_issue("service request refused for [endpoint.id] [name]: [reason]")
 
@@ -777,6 +769,12 @@
 		reply_max=[round(max_reply_us / 1000)]ms/[max_reply_op || "none"]"
 
 /// Monotonic microseconds for latency figures; world.timeofday steps by a tenth of a second.
+/// Large wire integers arrive as decimal text.
+/proc/netdm_number(value)
+	if(isnum(value))
+		return value
+	return istext(value) ? (text2num(value) || 0) : 0
+
 /proc/netdm_now_us()
 	return rustg_time_microseconds("netdm")
 

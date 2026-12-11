@@ -36,10 +36,41 @@
 	vocal_speed = 4
 	vocal_volume = 15
 
+/obj/machinery/rnd/production/InitNetNode()
+	if(!netdm_station_diagnostic_device(src))
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.rd.fabricator")
+	if(!node)
+		return FALSE
+	node.offer("machine.fabricator", "machine.fabricator_state", list(
+		"status" = PROC_REF(netdm_read_status),
+	))
+	return node
+
+/obj/machinery/rnd/production/proc/netdm_read_status(list/item)
+	if(!netdm_diagnostic_read_allowed(item))
+		return "access_denied"
+	var/reason = "ready"
+	if(machine_stat & NOPOWER)
+		reason = "no_power"
+	else if(machine_stat & BROKEN)
+		reason = "damaged"
+	else if(machine_stat & MAINT)
+		reason = "maintenance"
+	else if(machine_stat & EMPED)
+		reason = "emp"
+	else if(requires_console && QDELETED(linked_console))
+		reason = "console_missing"
+	else if(busy)
+		reason = "busy"
+	else if(!materials?.mat_container)
+		reason = "storage_unavailable"
+	else if(materials.on_hold())
+		reason = "materials_on_hold"
+	return list("result" = list("sampledAt" = round(world.time), "busy" = !!busy, "reason" = reason))
+
 /obj/machinery/rnd/production/Initialize(mapload)
 	. = ..()
-	if(. != INITIALIZE_HINT_QDEL)
-		netdm_make_node(src)
 	create_reagents(0, OPENCONTAINER | NO_REACT)
 	gen_access()
 	stored_research = new

@@ -102,6 +102,72 @@
 		SSnetworks.station_network.add_log("New quantum relay activated. Current amount of linked relays: [NTNet.relays.len]")
 	. = ..()
 
+/obj/machinery/ntnet_relay/InitNetNode()
+	if(!netdm_station_diagnostic_device(src))
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.relay")
+	if(!node)
+		return FALSE
+	node.host_class = "Relay"
+	node.offer("ntnet.relay", "ntnet.relay_state", list(
+		"status" = PROC_REF(netdm_read_status),
+		"set_enabled" = netdm_command(PROC_REF(netdm_set_enabled), catalogue_access = TRUE),
+		"restart" = netdm_command(PROC_REF(netdm_restart), catalogue_access = TRUE),
+	))
+	return node
+
+/obj/machinery/ntnet_relay/proc/netdm_read_status(list/item)
+	if(!netdm_diagnostic_read_allowed(item))
+		return "access_denied"
+	var/reason = "ready"
+	if(machine_stat & NOPOWER)
+		reason = "no_power"
+	else if(machine_stat & BROKEN)
+		reason = "damaged"
+	else if(machine_stat & EMPED)
+		reason = "emp"
+	else if(dos_failure)
+		reason = "relay_overloaded"
+	else if(!enabled)
+		reason = "relay_disabled"
+	return list("result" = list(
+		"sampledAt" = round(world.time),
+		"enabled" = !!enabled,
+		"operational" = !!is_operational(),
+		"overloaded" = !!dos_failure,
+		"networkAvailable" = !!NTNet?.check_function(),
+		"reason" = reason,
+	))
+
+/obj/machinery/ntnet_relay/proc/netdm_set_enabled(list/item)
+	var/mob/living/operator = netdm_station_action_operator(item)
+	if(!operator)
+		return "access_denied"
+	if(!netdm_station_diagnostic_device(src) || (machine_stat & (NOPOWER|BROKEN|MAINT|EMPED)))
+		return "device_unavailable"
+	var/list/payload = item["payload"]
+	enabled = !!payload["enabled"]
+	update_icon()
+	var/state = enabled ? "enabled" : "disabled"
+	SSnetworks.station_network?.add_log("NTNet relay [src] [state] over netDM by [key_name(operator)].")
+	return list("result" = list("enabled" = !!enabled, "operational" = !!is_operational()))
+
+/obj/machinery/ntnet_relay/proc/netdm_restart(list/item)
+	var/mob/living/operator = netdm_station_action_operator(item)
+	if(!operator)
+		return "access_denied"
+	if(!netdm_station_diagnostic_device(src) || (machine_stat & (NOPOWER|BROKEN|MAINT|EMPED)))
+		return "device_unavailable"
+	var/static/list/next_at = list()
+	if(!netdm_station_action_ready(next_at, src))
+		return "cooldown"
+	dos_overload = 0
+	dos_failure = 0
+	update_icon()
+	SSnetworks.station_network?.add_log("NTNet relay [src] restarted over netDM by [key_name(operator)].")
+	next_at[REF(src)] = world.time + 30
+	return list("result" = list("overloaded" = !!dos_failure, "operational" = !!is_operational()))
+
 /obj/machinery/ntnet_relay/Destroy()
 	if(SSnetworks.station_network)
 		SSnetworks.station_network.relays.Remove(src)

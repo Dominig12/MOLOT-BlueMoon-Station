@@ -104,7 +104,8 @@
 /obj/machinery/atmospherics/components/unary/outlet_injector/proc/set_frequency(new_frequency)
 	SSradio.remove_object(src, frequency)
 	frequency = new_frequency
-	if(frequency)
+	radio_connection = null
+	if(frequency && !netdm_tank_frequency(frequency))
 		radio_connection = SSradio.add_object(src, frequency)
 
 /obj/machinery/atmospherics/components/unary/outlet_injector/proc/broadcast_status()
@@ -127,9 +128,41 @@
 	broadcast_status()
 	..()
 
-/obj/machinery/atmospherics/components/unary/outlet_injector/receive_signal(datum/signal/signal)
+/obj/machinery/atmospherics/components/unary/outlet_injector/InitNetNode()
+	var/instance = netdm_tank_instance(frequency, "input", id)
+	if(!instance)
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.atmos.tank.injector")
+	if(!node)
+		return FALSE
+	node.offer("atmos.tank", "atmos.tank_state", list(
+		"read" = PROC_REF(netdm_tank_command),
+		"configure" = PROC_REF(netdm_tank_command),
+	), instance = instance)
+	return node
 
-	if(!signal.data["tag"] || (signal.data["tag"] != id) || (signal.data["sigtype"]!="command"))
+/obj/machinery/atmospherics/components/unary/outlet_injector/proc/netdm_tank_command(list/item)
+	var/instance = netdm_tank_instance(frequency, "input", id)
+	if(!netdm_tank_requester(item, instance, "input"))
+		return "access_denied"
+	if(item["command"] == "configure")
+		var/list/payload = item["payload"]
+		if(!islist(payload) || (isnull(payload["enabled"]) && isnull(payload["setting"])))
+			return "invalid_configuration"
+		apply_tank_configuration(payload["enabled"], payload["setting"])
+	return list("result" = list("enabled" = !!on, "setting" = volume_rate, "online" = !!is_operational))
+
+/obj/machinery/atmospherics/components/unary/outlet_injector/proc/apply_tank_configuration(enabled, setting)
+	if(!isnull(enabled))
+		on = !!enabled
+	if(!isnull(setting))
+		var/datum/gas_mixture/air_contents = airs[1]
+		volume_rate = clamp(setting, 0, air_contents.return_volume())
+	atmos_wake()
+	update_icon()
+
+/obj/machinery/atmospherics/components/unary/outlet_injector/receive_signal(datum/signal/signal)
+	if(frequency == FREQ_ATMOS_STORAGE || !signal.data["tag"] || (signal.data["tag"] != id) || (signal.data["sigtype"]!="command"))
 		return
 
 	// Pure status polls are read-only telemetry and must not reset the idle heartbeat.

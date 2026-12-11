@@ -9,96 +9,69 @@
 /**
  * atmos.telemetry (P4).
  *
- * Gas sensor reports travel over netDM only: the sensor no longer broadcasts them over the radio, and a
- * console's display is updated by the subscribed service delivery, not by a radio frame. Every report is
- * published as atmos.sample by the sensor's service instance; a console subscribes to the instances of
- * the sensors in its list and asks each for a snapshot. The console screen does not change: this pilot
- * measures the delivery path itself — which reports reached a console over netDM, how long that took,
- * and what could not be published at all.
+ * The sensor publishes atmos.sample. The console subscribes to the sensors in its configuration and
+ * requests their current readings. Measurements arrive through the registered service.
  *
  * The instance name joins the frequency and the id_tag, the pair that used to link them on the radio.
  */
-/datum/netdm_telemetry_shadow
+/datum/netrun_atmos_telemetry
 	parent_type = /datum/netdm_integration
 	/// "instance/tick" -> report record, in creation order.
 	var/list/reports = list()
 	var/list/latencies = list()
-	/// Snapshot requests of this session: "endpoint/instance" -> TRUE; operation ID -> start time.
+	/// Snapshot requests queued this session by endpoint and instance.
 	var/list/snapshots_requested = list()
-	var/list/snapshot_started = list()
 	var/snapshot_serial = 0
 	var/next_snapshot_check = 0
 	/// Consoles with a node: console weakref -> TRUE.
 	var/list/consoles = list()
-	/// Sensors with a node: sensor weakref -> TRUE; instances they offer -> TRUE.
-	var/list/sensors = list()
-	var/list/sensor_instances = list()
 	/// Operation ID -> recent, unclaimed result, in delivery order.
 	var/list/air_alarm_results = list()
 	/// Sensor weakref -> last packet accepted from that physical sensor for snapshot replies.
 	var/list/last_samples = list()
 	/// Delivery counters of this session: reports, snapshots, and reports that could not be published.
-	var/list/counters = list("reports" = 0, "unmirrored" = 0, "unknown_tick" = 0, "snapshots" = 0, "snapshot_requests" = 0)
+	var/list/counters = list("reports" = 0, "publish_failed" = 0, "unknown_tick" = 0, "snapshots" = 0, "snapshot_requests" = 0)
 
-/datum/netdm_telemetry_shadow/setup(datum/netdm_service_lane/lane)
-	lane.dispatcher.allow("atmos.sample", new /datum/netdm_effect_handler/atmos_shadow)
-	lane.dispatcher.allow_command("atmos.telemetry", "sample", new /datum/netdm_command_handler/atmos_sample)
-	lane.dispatcher.allow_result("sample", new /datum/netdm_effect_handler/atmos_snapshot)
-	lane.dispatcher.allow_command("atmos.alarm", "read", new /datum/netdm_command_handler/atmos_alarm)
+/datum/netrun_atmos_telemetry/setup(datum/netdm_service_lane/lane)
 	lane.dispatcher.allow_result("read", new /datum/netdm_effect_handler/atmos_alarm_state, "atmos.alarm")
-	lane.dispatcher.allow_command("atmos.alarm", "set_alert", new /datum/netdm_command_handler/atmos_set_alert)
 	lane.dispatcher.allow_result("set_alert", new /datum/netdm_effect_handler/atmos_alert_set, "atmos.alarm")
 
-/datum/netdm_telemetry_shadow/reset_session()
-	// Deliveries of the old session will never arrive: those reports are not compared.
+/datum/netrun_atmos_telemetry/reset_session()
 	reports.Cut()
 	snapshots_requested.Cut()
-	snapshot_started.Cut()
 	air_alarm_results.Cut()
 
-/datum/netdm_telemetry_shadow/proc/add_sensor(obj/machinery/air_sensor/sensor, datum/component/netdm_node/node)
-	var/instance = netdm_atmos_instance(sensor.frequency, sensor.id_tag)
-	if(instance && node)
-		SSnetdm_observe.services.offer(node, instance, "atmos.telemetry", "atmos.sample", 1, 1)
-		sensors[WEAKREF(sensor)] = TRUE
-		sensor_instances[instance] = TRUE
-
-/datum/netdm_telemetry_shadow/proc/take_alarm_result(operation, instance, recipient, generation)
+/datum/netrun_atmos_telemetry/proc/take_alarm_result(operation, instance, recipient, generation)
 	var/list/reply = air_alarm_results[operation]
 	if(!reply || reply["instance"] != instance || reply["recipient"] != recipient || reply["recipientGeneration"] != generation)
 		return null
 	air_alarm_results -= operation
 	return world.time - reply["received"] < NETDM_ATMOS_ALARM_RESULT_AGE ? reply["payload"] : null
 
-/datum/netdm_telemetry_shadow/proc/add_console(obj/machinery/computer/atmos_control/console, datum/component/netdm_node/node)
+/datum/netrun_atmos_telemetry/proc/add_console(obj/machinery/computer/atmos_control/console, datum/component/netdm_node/node)
 	if(!node)
 		return
 	// A tank console without both device tags takes every sensor report as its input device:
 	// the signal has no "tag", and null equals null. It never shows sensors, so it does not subscribe.
 	if(istype(console, /obj/machinery/computer/atmos_control/tank))
 		var/obj/machinery/computer/atmos_control/tank/tank_console = console
-		if(!tank_console.input_tag || !tank_console.output_tag)
+		if(!tank_console.input_tag && !tank_console.output_tag)
 			return
 	consoles[WEAKREF(console)] = TRUE
 	for(var/id_tag in console.sensors)
 		var/instance = netdm_atmos_instance(console.frequency, id_tag)
 		if(instance)
-			SSnetdm_observe.services.want(node, instance, instance, "atmos.sample", 1, "full")
+			node.subscribe(instance, instance, "atmos.sample", 1, "full")
 
-/// The full atmos.sample payload of the last radio report, or null before the first one.
-/datum/netdm_telemetry_shadow/proc/remove_sensor(obj/machinery/air_sensor/sensor)
-	var/datum/weakref/key = WEAKREF(sensor)
-	sensors -= key
-	last_samples -= key
-	var/instance = netdm_atmos_instance(sensor.frequency, sensor.id_tag)
-	if(instance)
-		sensor_instances -= instance
+/// Remove a sensor and its last published sample.
+/datum/netrun_atmos_telemetry/proc/remove_sensor(obj/machinery/air_sensor/sensor)
+	last_samples -= WEAKREF(sensor)
 
-/// Last report as published on the wire. A snapshot never re-reads another sensor's state.
-/datum/netdm_telemetry_shadow/proc/sample_of(obj/machinery/air_sensor/sensor)
+/// Last report as published on the wire.
+/datum/netrun_atmos_telemetry/proc/sample_of(obj/machinery/air_sensor/sensor)
 	return last_samples[WEAKREF(sensor)]
 
-/datum/netdm_telemetry_shadow/proc/report_for(instance, tick)
+/datum/netrun_atmos_telemetry/proc/report_for(instance, tick)
 	var/key = "[instance]/[tick]"
 	var/list/report = reports[key]
 	if(report)
@@ -110,8 +83,8 @@
 		reports.Cut(1, 2)
 	return report
 
-/// The radio report of a sensor left; its netDM copy goes to the lane.
-/datum/netdm_telemetry_shadow/proc/sensor_reported(obj/machinery/air_sensor/sensor, list/report_data)
+/// Publish the physical sensor reading through NETRUN.
+/datum/netrun_atmos_telemetry/proc/sensor_reported(obj/machinery/air_sensor/sensor, list/report_data)
 	var/datum/component/netdm_node/node = sensor.GetComponent(/datum/component/netdm_node)
 	var/instance = netdm_atmos_instance(sensor.frequency, sensor.id_tag)
 	if(!node || !instance || !islist(report_data))
@@ -127,17 +100,17 @@
 		"gasesJson" = gases_json)
 	last_samples[WEAKREF(sensor)] = payload
 	var/list/report = report_for(instance, payload["sampleTick"])
-	var/list/entry = SSnetdm_observe.services.publish(node, instance, payload, CALLBACK(src, PROC_REF(published), report))
+	var/list/entry = node.publish(instance, payload, CALLBACK(src, PROC_REF(published), report))
 	if(entry)
 		report["queued_us"] = entry["queued_us"]
 	else
-		report["unmirrored"] = "not_ready"
-		counters["unmirrored"]++
+		report["publish_failed"] = "not_ready"
+		counters["publish_failed"]++
 
-/datum/netdm_telemetry_shadow/proc/published(list/report, list/entry, list/reply)
+/datum/netrun_atmos_telemetry/proc/published(list/report, list/entry, list/reply)
 	if(!reply["ok"])
-		report["unmirrored"] = reply["error"] || "rejected"
-		counters["unmirrored"]++
+		report["publish_failed"] = reply["error"] || "rejected"
+		counters["publish_failed"]++
 		return
 	var/list/result = reply["result"]
 	var/list/value = islist(result) ? result["value"] : null
@@ -146,8 +119,8 @@
 	report["sent_us"] = entry["sent_us"]
 	report["accepted_us"] = entry["accepted_us"]
 
-/// A console took a sensor report from the radio.
-/datum/netdm_telemetry_shadow/proc/netdm_received(obj/machinery/computer/atmos_control/console, list/item, kind)
+/// Apply a NETRUN sample to the receiving console.
+/datum/netrun_atmos_telemetry/proc/netdm_received(obj/machinery/computer/atmos_control/console, list/item, kind)
 	var/list/payload = item["payload"]
 	if(!islist(payload) || !isnum(payload["pressureKPa"]) || !isnum(payload["temperatureK"]))
 		return "invalid_sample"
@@ -175,9 +148,6 @@
 		"gases" = gases)
 	if(kind == "snapshot")
 		counters["snapshots"]++
-		var/started = snapshot_started[item["operationId"]]
-		if(!isnull(started))
-			snapshot_started -= item["operationId"]
 		return TRUE
 	var/tick = islist(payload) ? payload["sampleTick"] : null
 	var/list/report = reports["[item["instance"]]/[tick]"]
@@ -188,14 +158,15 @@
 	// A delivery of a report this session queued: its end-to-end latency is one sample.
 	if(!isnull(report["queued_us"]))
 		push(latencies, netdm_now_us() - report["queued_us"])
+	return TRUE
 
-/datum/netdm_telemetry_shadow/proc/push(list/samples, value)
+/datum/netrun_atmos_telemetry/proc/push(list/samples, value)
 	samples += value
 	if(length(samples) > NETDM_TELEMETRY_SAMPLES)
 		samples.Cut(1, 2)
 
 /// Asks subscribed consoles for one snapshot of every instance they watch. Called every fire.
-/datum/netdm_telemetry_shadow/tick()
+/datum/netrun_atmos_telemetry/tick()
 	if(world.time < next_snapshot_check)
 		return
 	next_snapshot_check = world.time + 1 SECONDS
@@ -212,31 +183,21 @@
 			var/key = "[endpoint.id]/[instance]"
 			if(snapshots_requested[key])
 				continue
-			snapshots_requested[key] = TRUE
-			var/list/entry = SSnetdm_observe.services.invoke(node, instance, "sample", "snap[++snapshot_serial]",
-				list("reason" = "subscribe"), CALLBACK(src, PROC_REF(snapshot_accepted)))
-			if(entry)
-				entry["started_us"] = netdm_now_us()
+			if(node.request_service(instance, "sample", "snap[++snapshot_serial]", list("reason" = "subscribe")))
+				snapshots_requested[key] = TRUE
 				counters["snapshot_requests"]++
 
 
-/datum/netdm_telemetry_shadow/proc/snapshot_accepted(list/entry, list/reply)
-	var/list/result = reply["result"]
-	var/list/value = islist(result) ? result["value"] : null
-	var/operation = islist(value) ? value["operationId"] : null
-	if(reply["ok"] && operation)
-		snapshot_started[operation] = entry["started_us"]
-
-/datum/netdm_telemetry_shadow/proc/percentile_ms(list/samples, fraction)
+/datum/netrun_atmos_telemetry/proc/percentile_ms(list/samples, fraction)
 	if(!length(samples))
 		return null
 	var/list/sorted = sortTim(samples.Copy(), GLOBAL_PROC_REF(cmp_numeric_asc))
 	var/index = clamp(CEILING(length(sorted) * fraction, 1), 1, length(sorted))
 	return round(sorted[index] / 1000, 0.1)
 
-/datum/netdm_telemetry_shadow/proc/state()
+/datum/netrun_atmos_telemetry/state()
 	return "telemetry reports=[counters["reports"]] snapshots=[counters["snapshots"]]/[counters["snapshot_requests"]] \
-		unmirrored=[counters["unmirrored"]] delivery_p50=[percentile_ms(latencies, 0.5)]ms \
+		publish_failed=[counters["publish_failed"]] delivery_p50=[percentile_ms(latencies, 0.5)]ms \
 		delivery_p95=[percentile_ms(latencies, 0.95)]ms"
 
 /// The service instance of one sensor: stable for the round and inside the Host's alphabet.
@@ -251,23 +212,11 @@
 /proc/netdm_tick_of(time)
 	return round(time / world.tick_lag)
 
-/datum/netdm_effect_handler/atmos_shadow/apply(datum/target, list/item)
-	if(!istype(target, /obj/machinery/computer/atmos_control) || !SSnetdm_observe.telemetry)
-		return "not_a_console"
-	return SSnetdm_observe.telemetry.netdm_received(target, item, "event")
+/obj/machinery/computer/atmos_control/proc/netdm_atmos_sample_received(list/item)
+	return SSnetdm_observe.integration(/datum/netrun_atmos_telemetry).netdm_received(src, item, "event")
 
-/datum/netdm_effect_handler/atmos_snapshot/apply(datum/target, list/item)
-	if(!istype(target, /obj/machinery/computer/atmos_control) || !SSnetdm_observe.telemetry)
-		return "not_a_console"
-	return SSnetdm_observe.telemetry.netdm_received(target, item, "snapshot")
-
-/// The sensor answers a snapshot request with its last report; a silent sensor has nothing to give.
-/datum/netdm_command_handler/atmos_sample/execute(datum/target, list/item)
-	var/obj/machinery/air_sensor/sensor = target
-	if(!istype(sensor) || !SSnetdm_observe.telemetry)
-		return "not_a_sensor"
-	var/list/sample = SSnetdm_observe.telemetry.sample_of(sensor)
-	return sample ? list("result" = sample) : "no_sample"
+/obj/machinery/computer/atmos_control/proc/netdm_atmos_snapshot_received(list/item)
+	return SSnetdm_observe.integration(/datum/netrun_atmos_telemetry).netdm_received(src, item, "snapshot")
 
 /proc/netdm_station_air_alarm(obj/machinery/airalarm/alarm)
 	return istype(alarm) && !QDELETED(alarm) && alarm.anchored && isturf(alarm.loc) && is_station_level(alarm.z) && !is_antag_training_atom(alarm)
@@ -287,21 +236,14 @@
 		netdm_refresh_alarm()
 
 /obj/machinery/airalarm/proc/netdm_refresh_alarm()
-	if(!SSnetdm_observe?.observing() || !(flags_1 & INITIALIZED_1) || QDELETED(src))
+	if(!(flags_1 & INITIALIZED_1) || QDELETED(src))
 		return
 	if(!netdm_station_air_alarm(src))
 		QDEL_NULL(netdm_alarm_node)
 		return
 	if(!QDELETED(netdm_alarm_node))
 		return
-	var/datum/component/netdm_node/node = netdm_make_node(src)
-	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-	var/datum/netdm_service_endpoint/endpoint = node && SSnetdm_observe.nodes[node] ? lane.endpoint_for(node) : null
-	if(!endpoint)
-		qdel(node)
-		return
-	netdm_alarm_node = node
-	lane.offer(node, "atmos.alarm.[endpoint.id]", "atmos.alarm", "atmos.alarm_state", 1)
+	InitNetNode()
 
 /// The same typed snapshot is used by both the explicit read command and change events.
 /// This code is local sensor sampling, not an alternative transport to other machines.
@@ -330,7 +272,7 @@
 	if(!endpoint || !lane.ready(netdm_alarm_node, "atmos.alarm.[endpoint.id]"))
 		return FALSE
 	var/list/payload = netdm_alarm_payload()
-	return payload ? !!lane.publish(netdm_alarm_node, "atmos.alarm.[endpoint.id]", payload) : FALSE
+	return payload ? !!netdm_alarm_node.publish("atmos.alarm.[endpoint.id]", payload) : FALSE
 
 /// Remote controls keep the panel's lock and access policies. The actor's own ID is checked at the panel.
 /obj/machinery/airalarm/proc/netdm_can_set_alert(mob/living/user)
@@ -343,30 +285,10 @@
 	var/bot_privileges = silicon_access || (user.silicon_privileges & PRIVILEGES_DRONE)
 	return !(locked && !bot_privileges) && !(silicon_access && aidisabled) && allowed(user)
 
-/// A live, read-only snapshot of what the wall panel is measuring.
-/datum/netdm_command_handler/atmos_alarm/execute(datum/target, list/item)
-	var/obj/machinery/airalarm/alarm = target
-	var/datum/producer = SSnetdm_observe.services.registry.resolve(item["producer"], item["producerGeneration"])
-	var/datum/netdm_apc_operator/operator = producer
-	var/atom/source = producer
-	if(istype(operator))
-		if(!operator.authorized())
-			return "access_denied"
-		source = operator.apc_ref?.resolve()
-	if(!netdm_station_air_alarm(alarm) || !isatom(source) || is_antag_training_atom(source))
-		return "alarm_outside_station"
-	var/datum/component/netdm_node/node = source.GetComponent(/datum/component/netdm_node)
-	var/atom/position_source = node ? node.position_source() : source
-	var/turf/origin = position_source ? get_turf(position_source) : null
-	if(!origin || !is_station_level(origin.z) || is_antag_training_atom(position_source))
-		return "alarm_outside_station"
-	if(alarm.machine_stat & (NOPOWER|BROKEN|MAINT|EMPED) || alarm.shorted || alarm.buildstage != 2)
-		return "alarm_offline"
-	var/list/payload = alarm.netdm_alarm_payload()
-	return payload ? list("result" = payload) : "no_sample"
-
 /datum/netdm_effect_handler/atmos_alarm_state/apply(datum/target, list/item)
-	var/datum/netdm_telemetry_shadow/telemetry = SSnetdm_observe.telemetry
+	if(item["outcome"] == "rejected_by_world")
+		return TRUE
+	var/datum/netrun_atmos_telemetry/telemetry = SSnetdm_observe.integration(/datum/netrun_atmos_telemetry)
 	var/list/payload = item["payload"]
 	if(!telemetry || !islist(payload))
 		return "invalid_alarm_result"
@@ -378,33 +300,8 @@
 		results.Cut(1, 2)
 	return TRUE
 
-/// Applies the same alarm operation as the wall panel to this one source.
-/datum/netdm_command_handler/atmos_set_alert/execute(datum/target, list/item)
-	var/obj/machinery/airalarm/alarm = target
-	if(!netdm_station_air_alarm(alarm))
-		return "alarm_outside_station"
-	var/list/payload = item["payload"]
-	var/mob/living/operator = SSnetdm_observe.diagnostics.consume_alarm_action(item, alarm, payload)
-	if(!operator || !alarm.netdm_can_set_alert(operator))
-		return "access_denied"
-	if(alarm.machine_stat & (NOPOWER|BROKEN|MAINT|EMPED) || alarm.shorted || alarm.buildstage != 2 || !alarm.alarm_manager)
-		return "alarm_offline"
-	var/area/zone = get_area(alarm)
-	if(!zone || zone.area_flags & NO_ALERTS)
-		return "alarms_disabled"
-	var/enabled = !!payload["enabled"]
-	var/changed = alarm.set_manual_alarm(enabled)
-	if(changed)
-		alarm.investigate_log("[enabled ? "raised" : "cleared"] its alarm over netDM by [key_name(operator)]", INVESTIGATE_ATMOS)
-	alarm.process_interval = 1
-	alarm.process_skips_left = 0
-	alarm.update_icon()
-	var/list/sources = alarm.alarm_manager.sent_alarms[ALARM_ATMOS]
-	return list("result" = list("ticket" = payload["ticket"], "sourceActive" = !!(sources && (zone in sources)),
-		"zoneAlarm" = !!zone.active_alarms[ALARM_ATMOS], "changed" = !!changed))
-
 /datum/netdm_effect_handler/atmos_alert_set/apply(datum/target, list/item)
-	SSnetdm_observe.diagnostics?.alarm_action_received(item)
+	SSnetdm_observe.integration(/datum/netdm_diagnostics)?.alarm_action_received(item)
 	return TRUE
 
 // The pilot devices. Without Observe nothing below adds a component or a call.

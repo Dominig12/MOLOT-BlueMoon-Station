@@ -44,6 +44,9 @@
 	/// Enter and leave keep the workspace claimed until the Host confirms the transition.
 	var/operator_transition
 	var/operator_mode = FALSE
+	var/static/list/operator_actions = list("net.scan", "net.inspect", "net.purge", "net.disrupt", "net.drain", "net.shield",
+		"net.cloak", "net.reveal", "security.breach.stealth", "security.breach.normal", "security.breach.forced",
+		"device.door.open", "device.door.close", "device.pump.enable", "device.pump.disable")
 	var/datum/weakref/terminal_ref
 	var/datum/weakref/node_ref
 
@@ -115,6 +118,7 @@
 		"error" = error,
 		"notice" = notice,
 		"entryHost" = operator_mode ? netrun_execution_host()?["id"] : null,
+		"operatorActions" = operator_mode ? operator_actions : null,
 		"ready" = operator_mode ? !!operator_endpoint() && !operator_transition : null,
 	)
 
@@ -146,7 +150,7 @@
 	var/action_id = params["action"]
 	var/target = text2num(params["target"])
 	if(operator_mode)
-		if(!(action_id in list("net.scan", "device.door.open", "device.door.close")))
+		if(!(action_id in operator_actions))
 			return TRUE
 		if(action_id != "net.scan" && !target)
 			return TRUE
@@ -156,8 +160,10 @@
 		operator_payload["operator"] = TRUE
 		operator_payload["action"] = action_id
 		operator_payload["target"] = target
-		if(action_id != "net.scan")
+		if(action_id == "device.door.open" || action_id == "device.door.close")
 			operator_payload["doorAccess"] = SSnetdm_observe.netrun.can_control_door(target, operator_user())
+		else if(findtext(action_id, "device.") == 1)
+			operator_payload["commandAccess"] = netdm_capture_command_access(operator_user())
 		operator_payload["intent"] = ++intent_counter
 		return send_operator("netrun_execute", operator_payload, CALLBACK(src, PROC_REF(on_action), operator_session))
 	if(!istext(action_id) || !target)
@@ -518,12 +524,12 @@
 	return endpoint
 
 /// The terminal validates this operator as long as it is powered, reachable and usable by the same client.
-/datum/netrun_client/proc/operator_user()
+/datum/netrun_client/proc/operator_user(check_access = TRUE)
 	var/mob/living/user = owner
 	var/datum/netdm_terminal/terminal = terminal_ref?.resolve()
-	if(!istype(user) || !user.client || user.client != owner_client || !terminal?.can_submit())
+	if(!istype(user) || !user.client || user.client != owner_client || !terminal?.can_submit(check_access))
 		return null
-	if(terminal.ui_status(user, terminal.ui_state(user)) != UI_INTERACTIVE)
+	if(check_access && terminal.ui_status(user, terminal.ui_state(user)) != UI_INTERACTIVE)
 		return null
 	var/obj/machinery/power/apc/apc = device_ref?.resolve()
 	if(istype(apc) && apc.netdm_state() != NETDM_STATE_UP)
@@ -584,6 +590,21 @@
 	if(!SSnetdm_observe?.services?.control(operation, payload, callback))
 		notice = "Канал занят. Повторите позже."
 	return TRUE
+
+/datum/netrun_client/proc/send_service_command(host, line, datum/callback/on_reply)
+	if(!operator_mode || !operator_entered)
+		return FALSE
+	var/list/payload = operator_request()
+	if(!payload)
+		return FALSE
+	var/command_access = netdm_capture_command_access(operator_user())
+	if(isnull(command_access))
+		return FALSE
+	payload["host"] = host
+	payload["line"] = line
+	payload["commandAccess"] = command_access
+	payload["intent"] = ++intent_counter
+	return SSnetdm_observe?.services?.control("netrun_service", payload, on_reply)
 
 /datum/netrun_client/proc/start_preset(list/params)
 	var/preset = params["action"]

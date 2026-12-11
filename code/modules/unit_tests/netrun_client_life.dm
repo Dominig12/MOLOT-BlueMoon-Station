@@ -164,12 +164,12 @@
 	SSnetdm_observe.node_changed(source)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 	var/datum/netrun_adapter/adapter = SSnetdm_observe.netrun
-	var/source_instance = SSnetdm_observe.diagnostics.offer_shell(source)
+	var/source_instance = SSnetdm_observe.integration(/datum/netdm_diagnostics).offer_shell(source)
 	var/obj/machinery/door/airlock/door = allocate(/obj/machinery/door/airlock, target)
 	door.req_access = list(ACCESS_ENGINE_EQUIP)
 	door.req_one_access = null
 	door.autoclose = FALSE
-	var/door_instance = SSnetdm_observe.doors.add_door(door)
+	var/door_instance = SSnetdm_observe.integration(/datum/netrun_door_service).add_door(door)
 	TEST_ASSERT(source_instance && door_instance && door.density, "The wired deck and the closed airlock offer services.")
 	var/deadline = world.time + 40 SECONDS
 	while(world.time < deadline && !(adapter.host_of(source_instance) && adapter.host_of(door_instance)))
@@ -275,7 +275,7 @@
 	var/list/access = workspace.ui_data(null)["access"]
 	TEST_ASSERT_EQUAL(access["mode"], "terminal", "A neural link opens the same workspace in terminal mode.")
 	TEST_ASSERT(access["terminal"] && access["presence"] && access["netrun"] && !access["surface"] && !access["leaveRole"], "The ordinary terminal offers the device console and the available entry paths.")
-	TEST_ASSERT_EQUAL(access["immerse"], netdm_immersion_enabled(), "Diving follows the round configuration.")
+	TEST_ASSERT(access["immerse"], "A neural link offers diving in the regular round.")
 	TEST_ASSERT(!workspace.dispatch_ui_action("surface", null, null, GLOB.always_state), "A terminal session cannot use the surfacing action.")
 
 	workspace.shell_entry_pending = TRUE

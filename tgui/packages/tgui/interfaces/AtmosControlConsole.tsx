@@ -116,7 +116,14 @@ const TankControls = () => {
         <LabeledList.Item label="Инжектор подачи">
           <Button
             icon={data.inputting ? 'power-off' : 'times'}
-            content={data.inputting ? 'Качает' : 'Выключен'}
+            content={
+              !data.maxInputRate
+                ? 'Нет связи'
+                : data.inputting
+                  ? 'Качает'
+                  : 'Выключен'
+            }
+            disabled={!data.maxInputRate}
             selected={data.inputting}
             onClick={() => act('input')}
           />
@@ -128,8 +135,7 @@ const TankControls = () => {
             width="70px"
             minValue={0}
             maxValue={data.maxInputRate}
-            // Команда уходит по радио и возвращается с задержкой,
-            // поэтому подавляем мерцание значения.
+            // Состояние обновляется после сетевого ответа устройства.
             suppressFlicker={2000}
             onChange={(_event, value) => act('rate', { rate: value })}
           />
@@ -137,7 +143,14 @@ const TankControls = () => {
         <LabeledList.Item label="Выпускной вент">
           <Button
             icon={data.outputting ? 'power-off' : 'times'}
-            content={data.outputting ? 'Открыт' : 'Закрыт'}
+            content={
+              !data.maxOutputPressure
+                ? 'Нет связи'
+                : data.outputting
+                  ? 'Открыт'
+                  : 'Закрыт'
+            }
+            disabled={!data.maxOutputPressure}
             selected={data.outputting}
             onClick={() => act('output')}
           />

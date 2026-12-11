@@ -9,6 +9,7 @@ export type ScriptCheck = {
   error?: string | null;
   position?: number | null;
   pending?: boolean;
+  missing?: boolean;
   stale?: boolean;
 };
 
@@ -60,7 +61,7 @@ export const scriptSuggestions = (
     .slice(0, 8);
 };
 
-/** Substitute only the token before the caret; nothing is ever sent to the network. */
+/** Complete the token under the caret while preserving the following pipeline. */
 export const insertCompletion = (
   source: string,
   offset: number,
@@ -71,7 +72,8 @@ export const insertCompletion = (
   const match = prior.match(/[^\s|]*$/);
   const length = match?.[0].length ?? 0;
   const insert = choice + (choice.endsWith(' ') ? '' : ' ');
-  const value = prior.slice(0, cursor - length) + insert + source.slice(cursor);
+  const suffixLength = source.slice(cursor).match(/^[^\s|]*/)?.[0].length ?? 0;
+  const value = prior.slice(0, cursor - length) + insert + source.slice(cursor + suffixLength);
   return { source: value, caret: cursor - length + insert.length };
 };
 
@@ -86,17 +88,16 @@ type Props = {
 };
 
 export const NetdmScriptIDE = ({ source, onChange, limit, pool, check, onCheck, actions }: Props) => {
-  const caret = useRef(source.length);
+  const [caret, setCaret] = useState(source.length);
   const editor = useRef<TextArea | null>(null);
   const [preview, setPreview] = useState(false);
   const lines = source.split('\n');
   const outline = useMemo(() => scriptOutline(source), [source]);
-  const candidates = useMemo(() => scriptSuggestions(source, caret.current, pool), [source, pool]);
+  const candidates = useMemo(() => scriptSuggestions(source, caret, pool), [source, caret, pool]);
   const issue = check?.position === null || check?.position === undefined ? null
     : scriptLocation(source, check.position);
 
-  const applyCompletion = (current: string, position: number, choice: string) => {
-    const next = insertCompletion(current, position, choice);
+  const applyEdit = (next: { source: string; caret: number }) => {
     if (next.source.length > limit) {
       return;
     }
@@ -108,12 +109,12 @@ export const NetdmScriptIDE = ({ source, onChange, limit, pool, check, onCheck, 
       input.setSelectionRange(next.caret, next.caret);
       input.focus();
     }
-    caret.current = next.caret;
+    setCaret(next.caret);
     onChange(next.source);
   };
   const choose = (choice: string) => {
     const input = editor.current?.textareaRef.current;
-    applyCompletion(input?.value ?? source, input?.selectionStart ?? caret.current, choice);
+    applyEdit(insertCompletion(input?.value ?? source, input?.selectionStart ?? caret, choice));
   };
 
   return (
@@ -139,25 +140,24 @@ export const NetdmScriptIDE = ({ source, onChange, limit, pool, check, onCheck, 
                 dontUseTabForIndent
                 placeholder={'observe atmos.sensor -key air\non events -key air | where pressureKPa -gt 130\n$event | count'}
                 value={source}
+                onSelect={(event: { target: HTMLTextAreaElement }) => setCaret(event.target.selectionStart)}
                 onInput={(event: { target: HTMLTextAreaElement }, value: string) => {
-                  caret.current = event.target.selectionStart ?? value.length;
-                  onChange(value);
-                }}
-                onChange={(event: { target: HTMLTextAreaElement }, value: string) => {
-                  caret.current = event.target.selectionStart ?? value.length;
+                  setCaret(event.target.selectionStart ?? value.length);
                   onChange(value);
                 }}
                 onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-                  caret.current = event.currentTarget.selectionStart;
-                  if (event.key === 'Tab' && !event.shiftKey) {
-                    event.preventDefault();
-                    const suggestions = scriptSuggestions(event.currentTarget.value, caret.current, pool);
-                    if (suggestions.length === 1) {
-                      applyCompletion(event.currentTarget.value, caret.current, suggestions[0]);
-                    } else {
-                      applyCompletion(event.currentTarget.value, caret.current, '  ');
-                    }
+                  if (event.key !== 'Tab' || event.shiftKey || event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  const { value, selectionStart, selectionEnd } = event.currentTarget;
+                  const suggestions = scriptSuggestions(value, selectionStart, pool);
+                  if (selectionStart === selectionEnd && suggestions.length === 1) {
+                    applyEdit(insertCompletion(value, selectionStart, suggestions[0]));
+                    return;
                   }
+                  applyEdit({
+                    source: value.slice(0, selectionStart) + '  ' + value.slice(selectionEnd),
+                    caret: selectionStart + 2,
+                  });
                 }}
               />
             </Stack.Item>
@@ -188,13 +188,14 @@ export const NetdmScriptIDE = ({ source, onChange, limit, pool, check, onCheck, 
       </Stack>
       <div className="NetdmTerminalWorkspace__editorBar">
         <Button icon="check-circle" content="Проверить код" onClick={onCheck}
-          disabled={!source.trim() || source.length > limit || !!check?.pending} />
+          disabled={!source.trim() || source.length > limit || (!!check?.pending && !check.stale)} />
         {actions}
         <Button icon="eye" selected={preview} onClick={() => setPreview(!preview)}
           tooltip="Обзор структуры программы" content={preview ? 'Скрыть структуру' : 'Структура'} />
         <Box color="label" className="NetdmTerminalWorkspace__editorCount">{source.length}/{limit}</Box>
       </div>
-      {!!check?.pending && <NoticeBox info mt={0.5}>Исходник отправлен на проверку через network.shell.</NoticeBox>}
+      {!check?.stale && !!check?.missing && <Box color="label" mt={0.5}>Результата проверки в журнале нет. Запрос можно повторить.</Box>}
+      {!check?.stale && !!check?.pending && <NoticeBox info mt={0.5}>Исходник отправлен на проверку через network.shell.</NoticeBox>}
       {!!check?.stale && <Box color="label" mt={0.5}>Исходник изменён после проверки — проверьте новую версию.</Box>}
       {!check?.stale && check?.status === 'valid' && (
         <NoticeBox success mt={0.5}>

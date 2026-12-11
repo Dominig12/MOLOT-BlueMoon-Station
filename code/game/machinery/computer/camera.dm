@@ -46,7 +46,14 @@
 	cam_background = new
 	cam_background.assigned_map = map_name
 	cam_background.del_on_map_removal = FALSE
-	netdm_register_camera_node(src)
+
+/obj/machinery/computer/security/InitNetNode()
+	if(!netdm_cameras_enabled(src))
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.console.camera", "camera")
+	if(node)
+		node.receive_results("camera.access", list("acquire" = PROC_REF(netdm_camera_answered)))
+	return node
 
 /obj/machinery/computer/security/Destroy()
 	netdm_camera_clear()
@@ -86,7 +93,7 @@
 /obj/machinery/computer/security/ui_interact(mob/user, datum/tgui/ui)
 	// Update UI
 	ui = SStgui.try_update_ui(user, src, ui)
-	var/network_cameras = netdm_cameras_enabled()
+	var/network_cameras = netdm_cameras_enabled(src)
 
 	if(!ui && !(network_cameras ? length(netdm_camera_viewers) : length(concurrent_users)))
 		var/obj/machinery/camera/initial_camera = camera_console_initial_camera(get_available_cameras(), last_camera)
@@ -140,7 +147,7 @@
 		camera_map_updated_at = world.time
 		camera_map_data = camera_console_camera_data(get_available_cameras())
 	data["cameras"] = camera_map_data
-	data["networkStatus"] = netdm_cameras_enabled() ? netdm_camera_status : null
+	data["networkStatus"] = netdm_cameras_enabled(src) ? netdm_camera_status : null
 	var/obj/machinery/camera/target = netdm_camera_target?.resolve()
 	data["networkTarget"] = netdm_camera_allowed(target) ? target.c_tag : null
 	// P13: the network window is one button away for the officer at this console.
@@ -185,7 +192,7 @@
 			selected_camera = null //фильтр away-уровней, как в get_available_cameras
 		if(selected_camera && !antag_training_camera_visible(selected_camera, src))
 			selected_camera = null
-		if(netdm_cameras_enabled())
+		if(netdm_cameras_enabled(src))
 			if(netdm_camera_select(selected_camera))
 				playsound(src, get_sfx("terminal_type"), 25, FALSE)
 			return TRUE
@@ -250,7 +257,7 @@
 	// Living creature or not, we remove you anyway.
 	concurrent_users -= user_ref
 	LAZYREMOVE(netdm_camera_viewers, user_ref)
-	if(!length(netdm_camera_viewers) && netdm_cameras_enabled())
+	if(!length(netdm_camera_viewers) && netdm_cameras_enabled(src))
 		netdm_camera_clear()
 	// Unregister map objects
 	cam_plane_group?.unregister_from_client(user?.client)

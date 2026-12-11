@@ -39,6 +39,9 @@ GLOBAL_LIST_EMPTY(brig_assistant_remove_tasks) // ckey -> list of criminal_ids (
 	var/scan_started_time = 0
 	var/obj/item/radio/security_radio
 
+/obj/machinery/computer/brig_assistant_console/InitNetNode()
+	return netdm_enable_message_sender(..("machine.console.brig"))
+
 /obj/machinery/computer/brig_assistant_console/Initialize(mapload)
 	. = ..()
 	security_radio = new /obj/item/radio(src)

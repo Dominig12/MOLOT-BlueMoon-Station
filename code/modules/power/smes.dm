@@ -53,8 +53,30 @@
 	if(!terminal)
 		. += span_warning("У этого накопителя нет энерготерминала!")
 
+/obj/machinery/power/smes/InitNetNode()
+	if(!netdm_station_diagnostic_device(src))
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.smes")
+	if(!node)
+		return FALSE
+	node.offer("station.smes", "station.smes_state", list(
+		"diagnose" = PROC_REF(netdm_diagnose),
+	))
+	return node
+
+/obj/machinery/power/smes/netdm_diagnose_sample()
+	return list(
+		"sampledAt" = round(world.time),
+		"chargePercent" = capacity > 0 ? clamp(round(100 * charge / capacity, 0.1), 0, 100) : 0,
+		"charging" = !!inputting,
+		"supplying" = !!outputting,
+		"reason" = QDELETED(terminal) ? "no_terminal" : (machine_stat & BROKEN) ? "damaged" : (machine_stat & MAINT) ? "maintenance" : is_emped ? "emp" : "ready",
+	)
+
 /obj/machinery/power/smes/Initialize()
 	. = ..()
+	if(. == INITIALIZE_HINT_QDEL)
+		return
 	dir_loop:
 		for(var/d in GLOB.cardinals)
 			var/turf/T = get_step(src, d)

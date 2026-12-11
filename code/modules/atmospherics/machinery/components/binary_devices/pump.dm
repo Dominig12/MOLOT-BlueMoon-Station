@@ -27,6 +27,50 @@
 	construction_type = /obj/item/pipe/directional
 	pipe_state = "pump"
 
+/obj/machinery/atmospherics/components/binary/pump/InitNetNode()
+	if(!netdm_station_diagnostic_device(src))
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.atmos.pump")
+	if(!node)
+		return FALSE
+	node.offer("atmos.pump", "station.gas_pump_state", list(
+		"diagnose" = PROC_REF(netdm_diagnose),
+		"set_pump_power" = netdm_command(PROC_REF(netdm_command_pump_power), catalogue_access = TRUE),
+	))
+	return node
+
+/obj/machinery/atmospherics/components/binary/pump/netdm_diagnose_sample()
+	return list(
+		"sampledAt" = round(world.time),
+		"enabled" = !!on,
+		"targetPressure" = max(0, target_pressure),
+		"operational" = !!is_operational,
+		"reason" = (machine_stat & NOPOWER) ? "no_power" : (machine_stat & BROKEN) ? "damaged" : (machine_stat & MAINT) ? "maintenance" : (machine_stat & EMPED) ? "emp" : !on ? "disabled" : "ready",
+	)
+
+/obj/machinery/atmospherics/components/binary/pump/proc/netdm_command_pump_power(list/item)
+	var/mob/living/operator = netdm_station_action_operator(item)
+	if(!operator)
+		return "access_denied"
+	if(!netdm_station_diagnostic_device(src) || !anchored || !is_operational)
+		return "device_unavailable"
+	var/static/list/next_at = list()
+	if(!netdm_station_action_ready(next_at, src))
+		return "cooldown"
+	var/list/payload = item["payload"]
+	netdm_set_pump_power(!!payload["enabled"], operator)
+	next_at[REF(src)] = world.time + 20
+	return list("result" = list("enabled" = !!on, "targetPressure" = max(0, target_pressure)))
+
+/obj/machinery/atmospherics/components/binary/pump/proc/netdm_set_pump_power(enabled, mob/living/operator)
+	if(on == enabled)
+		return
+	on = enabled
+	atmos_wake()
+	update_appearance()
+	broadcast_status()
+	investigate_log("was turned [on ? "on" : "off"] over netDM by [key_name(operator)]", INVESTIGATE_ATMOS)
+
 /obj/machinery/atmospherics/components/binary/pump/examine(mob/user)
 	. = ..()
 	. += "<span class='notice'>You can hold <b>Ctrl</b> and click on it to toggle it on and off.</span>"

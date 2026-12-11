@@ -21,10 +21,8 @@
 #define NETRUN_DECLARE_TIMEOUT (20 SECONDS)
 
 /datum/netrun_adapter
-	/// Service instance to the host of its endpoint.
+	/// Accepted declarations by instance, including owner endpoint, host ID and generation.
 	var/list/hosts = list()
-	/// "instance" -> TRUE when the declaration was acknowledged by the Host.
-	var/list/confirmed = list()
 	/// Service instances waiting on Host acknowledgement.
 	var/list/wanted = list()
 	/// Declarations sent but not yet answered, bounded: a busy round must not queue forever.
@@ -54,10 +52,16 @@
 /datum/netrun_adapter/proc/service_registered(datum/netdm_service_lane/lane, datum/netdm_service_endpoint/endpoint, instance)
 	if(!lane || !endpoint?.attached_node || !istext(instance) || !length(instance))
 		return
-	if(hosts[instance] || wanted[instance] || length(hosts) + length(wanted) >= max_hosts)
-		return
 	var/list/service = endpoint?.services[instance]
 	if(!islist(service) || !istext(service["type"]))
+		return
+	var/list/existing = hosts[instance] || wanted[instance]
+	if(existing)
+		if(existing["endpoint"] == endpoint)
+			return
+		// The Host accepted the new owner before DM observed the former owner's retirement.
+		forget_instance(existing["endpoint"], instance)
+	if(length(hosts) + length(wanted) >= max_hosts)
 		return
 	if(endpoint.node && !devices[endpoint.node])
 		devices[endpoint.node] = instance
@@ -68,17 +72,30 @@
 /// Withdraw the local aliases at the same edge that withdraws the endpoint. Host observes the
 /// transport's removal directly, so losing a DM control message cannot orphan the digital host.
 /datum/netrun_adapter/proc/endpoint_retired(datum/netdm_service_endpoint/endpoint)
-	for(var/instance in endpoint.services)
-		var/id = hosts[instance]
-		if(id && instances_by_host["[id]"] == instance)
-			instances_by_host -= "[id]"
-		hosts -= instance
-		confirmed -= instance
-		wanted -= instance
-		if(outstanding[instance])
-			outstanding -= instance
-			pending--
+	for(var/instance in endpoint.registered)
+		forget_instance(endpoint, instance)
 	devices -= endpoint.node
+
+/datum/netrun_adapter/proc/forget_instance(datum/netdm_service_endpoint/endpoint, instance)
+	var/list/entry = hosts[instance] || wanted[instance]
+	if(!entry || entry["endpoint"] != endpoint)
+		return
+	var/id = entry["id"]
+	if(id && instances_by_host["[id]"] == instance)
+		instances_by_host -= "[id]"
+	hosts -= instance
+	wanted -= instance
+	if(outstanding[instance])
+		outstanding -= instance
+		pending--
+	if(devices[endpoint.node] == instance)
+		devices -= endpoint.node
+		for(var/other in endpoint.registered)
+			var/list/sibling = hosts[other] || wanted[other]
+			if(sibling?["endpoint"] == endpoint)
+				devices[endpoint.node] = other
+				if(hosts[other])
+					break
 
 /**
  * Sends pending declarations. Does nothing before the world is published, which is the whole reason the
@@ -114,23 +131,12 @@
 		pending++
 		declare_serial++
 		outstanding[instance] = list("deadline" = REALTIMEOFDAY + NETRUN_DECLARE_TIMEOUT, "epoch" = declare_serial)
-		var/list/payload = list(
-			"name" = netrun_host_name(instance),
-			"class" = netrun_host_class(entry["type"]),
-			"provider" = endpoint.id,
-			"providerGeneration" = endpoint.generation,
-			"node" = endpoint.attached_node,
-			"capacityCu" = 4,
-			"rateCu" = 2,
-			"memorySlots" = 1,
-			"services" = list(entry["type"] = instance),
-		)
-		// Posture travels with the declaration: a device that publishes research data is a closed host with an
-		// IDS, everything else is an ordinary device. The Host still decides what any of that means (§9.3).
-		var/list/posture = netrun_host_security(entry["type"])
-		payload["security"] = posture["profile"]
-		payload["ids"] = posture["ids"]
-		payload["maxPresences"] = posture["maxPresences"]
+		var/list/payload = netrun_device_profile(endpoint.node)
+		payload["name"] = netrun_host_name(instance)
+		payload["provider"] = endpoint.id
+		payload["providerGeneration"] = endpoint.generation
+		payload["node"] = endpoint.attached_node
+		payload["services"] = list(entry["type"] = instance)
 		var/accepted = lane.control("netrun_host", payload, CALLBACK(src, PROC_REF(on_host_declared), instance, declare_serial))
 		if(!accepted)
 			// The channel did not take it at all: keep the queue moving and try again later.
@@ -168,7 +174,6 @@
  */
 /datum/netrun_adapter/proc/reset_session()
 	hosts.Cut()
-	confirmed.Cut()
 	wanted.Cut()
 	devices.Cut()
 	operators.Cut()
@@ -195,14 +200,15 @@
 	if(!id || !generation)
 		hosts -= instance
 		return
-	hosts[instance] = id
 	var/list/entry = wanted[instance]
+	entry["id"] = id
+	entry["generation"] = generation
+	hosts[instance] = entry
 	var/datum/netdm_service_endpoint/endpoint = entry?["endpoint"]
 	if(endpoint && !hosts[devices[endpoint.node]])
 		devices[endpoint.node] = instance
 	if(entry?["type"] == "machine.door")
 		instances_by_host["[id]"] = instance
-	confirmed[instance] = generation
 	wanted -= instance
 
 /// The service instance a node publishes first, used as the device identity of the window.
@@ -211,8 +217,8 @@
 
 /// The host declared for one service instance, or null when it is unknown or still pending.
 /datum/netrun_adapter/proc/host_of(instance)
-	var/id = hosts[instance]
-	return id ? list("id" = id, "generation" = confirmed[instance]) : null
+	var/list/entry = hosts[instance]
+	return entry ? list("id" = entry["id"], "generation" = entry["generation"]) : null
 
 /datum/netrun_adapter/proc/bind_operator(datum/netrun_client/operator)
 	if(!operator.operator_user() || !operator.operator_stream || !operator.endpoint_id || !operator.endpoint_generation)
@@ -233,7 +239,7 @@
 	operators -= operator.principal
 	return TRUE
 
-/datum/netrun_adapter/proc/operator_for(endpoint, generation, actor, session)
+/datum/netrun_adapter/proc/operator_for(endpoint, generation, actor, session, active_only = FALSE, check_access = TRUE)
 	if(!istext(actor))
 		return null
 	var/datum/weakref/binding = operators[actor]
@@ -242,16 +248,18 @@
 		return null
 	if(operator.operator_stream != SSnetdm_observe?.bridge?.stream_id)
 		return null
+	if(active_only && (!operator.operator_entered || operator.operator_transition))
+		return null
 	var/datum/netdm_service_endpoint/current = operator.operator_endpoint()
 	if(!current || current.id != endpoint || "[current.generation]" != "[generation]")
 		return null
-	return operator.operator_user()
+	return operator.operator_user(check_access)
 
 /datum/netrun_adapter/proc/can_control_door(host, mob/living/operator)
 	var/instance = instances_by_host["[host]"]
 	if(!instance)
 		return FALSE
-	var/datum/weakref/door_ref = SSnetdm_observe?.doors?.by_instance[instance]
+	var/datum/weakref/door_ref = SSnetdm_observe?.integration(/datum/netrun_door_service)?.by_instance[instance]
 	var/obj/machinery/door/airlock/door = door_ref?.resolve()
 	return istype(door) && door.netrun_can_operate(operator)
 
@@ -279,23 +287,14 @@
 	var/name = copytext(instance, 1, 60)
 	return "svc.[replacetext(name, " ", "_")]"
 
-/// Host class of a service type. Content can override it; the defaults only pick a sensible shape.
-/proc/netrun_host_class(service_type)
-	var/type = "[service_type]"
-	if(copytext(type, 1, 9) == "research")
-		return "Server"
-	return "Terminal"
-
-/**
- * Access posture of a device, declared with its host. Research equipment is a closed host that watches its own
- * traffic; ordinary devices are standard and hold one presence. This is a starting point for content, not a
- * balance decision: the numbers live here so a device can change them without touching the Host (§9.3).
- */
-/proc/netrun_host_security(service_type)
-	var/type = "[service_type]"
-	if(copytext(type, 1, 9) == "research")
-		return list("profile" = "secure", "ids" = TRUE, "maxPresences" = 2)
-	return list("profile" = "standard", "ids" = FALSE, "maxPresences" = 1)
+/// Every service of an endpoint shares the component's declaration.
+/proc/netrun_device_profile(datum/node)
+	var/datum/component/netdm_node/component = node
+	var/datum/netdm_terminal_operator/operator = node
+	if(istype(operator))
+		var/atom/movable/device = operator.device_ref?.resolve()
+		component = device?.GetComponent(/datum/component/netdm_node)
+	return istype(component) ? component.describe() : list("endpointType" = "device", "class" = "Terminal", "capacityCu" = 4, "rateCu" = 2, "memorySlots" = 1)
 
 #undef NETRUN_DECLARE_BATCH
 #undef NETRUN_DECLARE_BACKOFF

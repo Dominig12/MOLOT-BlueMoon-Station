@@ -1,3 +1,12 @@
+/obj/item/modular_computer/laptop/buildable/cyberdeck
+	name = "кибердек"
+	desc = "Полевой сетевой компьютер. Для работы нужны процессор, накопитель, сетевая карта и питание."
+
+/obj/item/modular_computer/laptop/buildable/cyberdeck/netdm_terminal_access(mob/user)
+	var/obj/item/computer_hardware/processor_unit/processor = all_components[MC_CPU]
+	var/obj/item/computer_hardware/network_card/card = all_components[MC_NET]
+	return processor?.enabled && card?.enabled && all_components[MC_HDD] && ..()
+
 /obj/item/modular_computer/laptop/preset/Initialize(mapload)
 	. = ..()
 	install_component(new /obj/item/computer_hardware/processor_unit/small)

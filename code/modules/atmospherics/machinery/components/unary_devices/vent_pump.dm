@@ -179,11 +179,12 @@
 /obj/machinery/atmospherics/components/unary/vent_pump/proc/set_frequency(new_frequency)
 	SSradio.remove_object(src, frequency)
 	frequency = new_frequency
-	if(frequency)
+	radio_connection = null
+	if(frequency && !netdm_tank_frequency(frequency))
 		radio_connection = SSradio.add_object(src, frequency,radio_filter_in)
 
 /obj/machinery/atmospherics/components/unary/vent_pump/proc/broadcast_status()
-	if(!radio_connection)
+	if(!radio_connection && !netdm_tank_frequency(frequency))
 		return
 
 	var/datum/signal/signal = new(list(
@@ -203,7 +204,7 @@
 	if(A)
 		A.air_vent_info[id_tag] = signal.data
 
-	radio_connection.post_signal(src, signal, radio_filter_out)
+	radio_connection?.post_signal(src, signal, radio_filter_out)
 
 /// Прописывает вент в реестре имён базовой области и выдаёт ему автоимя, если своего нет.
 /// Вынесено из broadcast_status(): реестр области обновлять надо и без радиоканала,
@@ -231,8 +232,49 @@
 	atmos_wake()
 	..()
 
-/obj/machinery/atmospherics/components/unary/vent_pump/receive_signal(datum/signal/signal)
+/obj/machinery/atmospherics/components/unary/vent_pump/InitNetNode()
+	var/instance = netdm_tank_instance(frequency, "output", id_tag)
+	if(!instance)
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.atmos.tank.vent")
+	if(!node)
+		return FALSE
+	node.offer("atmos.tank", "atmos.tank_state", list(
+		"read" = PROC_REF(netdm_tank_command),
+		"configure" = PROC_REF(netdm_tank_command),
+	), instance = instance)
+	return node
+
+/obj/machinery/atmospherics/components/unary/vent_pump/proc/netdm_tank_command(list/item)
+	var/instance = netdm_tank_instance(frequency, "output", id_tag)
+	var/obj/machinery/computer/atmos_control/tank/console = netdm_tank_requester(item, instance, "output")
+	if(!console)
+		return "access_denied"
+	if(item["command"] == "configure")
+		var/list/payload = item["payload"]
+		if(!islist(payload) || (isnull(payload["enabled"]) && isnull(payload["setting"])))
+			return "invalid_configuration"
+		if(!apply_tank_configuration(payload["enabled"], payload["setting"], console))
+			return "device_offline"
+	return list("result" = list("enabled" = !!on, "setting" = internal_pressure_bound, "online" = !!is_operational))
+
+/obj/machinery/atmospherics/components/unary/vent_pump/proc/apply_tank_configuration(enabled, setting, obj/machinery/computer/atmos_control/tank/console)
 	if(!is_operational)
+		return FALSE
+	if(!isnull(enabled))
+		on = !!enabled
+	if(!isnull(setting))
+		var/old_pressure = internal_pressure_bound
+		internal_pressure_bound = clamp(setting, 0, ONE_ATMOSPHERE * 50)
+		if(old_pressure != internal_pressure_bound)
+			investigate_log(" internal pressure was set to [internal_pressure_bound] by [console] via netDM", INVESTIGATE_ATMOS)
+	atmos_wake()
+	broadcast_status()
+	update_icon()
+	return TRUE
+
+/obj/machinery/atmospherics/components/unary/vent_pump/receive_signal(datum/signal/signal)
+	if(frequency == FREQ_ATMOS_STORAGE || !is_operational)
 		return
 	// log_admin("DEBUG \[[world.timeofday]\]: /obj/machinery/atmospherics/components/unary/vent_pump/receive_signal([signal.debug_print()])")
 	if(!signal.data["tag"] || (signal.data["tag"] != id_tag) || (signal.data["sigtype"]!="command"))

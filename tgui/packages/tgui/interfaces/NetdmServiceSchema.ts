@@ -1,4 +1,7 @@
+import { BooleanLike } from 'common/react';
+
 import { DeviceEntry, DeviceRecord } from './NetdmDeviceState';
+import { stationActionLabels, stationDeviceCommand, stationServiceLabels } from './station-device-labels.g';
 
 /**
  * The general-purpose device UI is driven by Host's public shell API records.
@@ -25,6 +28,35 @@ export type ServiceField = {
 
 export const safeServiceIdentifier = (value: string): boolean =>
   /^[a-zA-Z0-9._-]{1,64}$/.test(value);
+
+const serviceTitles: Readonly<Partial<Record<string, string>>> = {
+  'atmos.alarm': 'Панель атмосферы',
+  'atmos.tank': 'Резервуар',
+  'machine.control': 'Управление питанием',
+  'machine.fabricator': 'Фабрикатор',
+  'machine.node': 'Состояние узла',
+  'network.diagnostics': 'Диагностика связей',
+  'network.query': 'Каталог сети',
+  'network.shell': 'Оболочка узла',
+  'ntnet.relay': 'Реле NTNet',
+  'pda.server': 'Сервер сообщений',
+  ...stationServiceLabels,
+};
+
+const nodeServices = new Set(['machine.node', 'network.diagnostics', 'network.query', 'network.shell']);
+
+export const serviceTitle = (type: string): string =>
+  ownEntry(serviceTitles, type) ?? type.replace(/\./g, ' ');
+
+export function selectDeviceService<Service extends { type: string; instance: string; stale?: BooleanLike }>(
+  services: readonly Service[], selected?: string,
+): Service | undefined {
+  return services.find(service => service.instance === selected)
+    ?? services.find(service => !service.stale && !nodeServices.has(service.type))
+    ?? services.find(service => !nodeServices.has(service.type))
+    ?? services.find(service => !service.stale)
+    ?? services[0];
+}
 
 const value = (record: DeviceRecord[], key: string) =>
   record.find(field => field.name === key)?.value ?? '';
@@ -141,11 +173,14 @@ export const actionLabel = (command: string): string => ({
   research: 'Разблокировать исследование',
   backup: 'Создать резервную копию',
   restore: 'Восстановить данные',
+  // Catalog entries stay data-driven: adding a family or action in JSON needs no UI edit.
+  [stationDeviceCommand]: 'Диагностика устройства',
+  ...stationActionLabels,
 }[command] ?? command.replace(/_/g, ' '));
 
 /** Conservative: unrecognized actions are changes, never assume they are harmless. */
 export const isReadAction = (command: string): boolean =>
-  ['read', 'sample', 'status', 'link_state', 'trace'].includes(command);
+  ['read', 'sample', 'status', 'link_state', 'trace', stationDeviceCommand].includes(command);
 
 const PDA_WORKFLOW = 'Отправляйте сообщения из приложения «Сообщения» на КПК. КПК подставляет данные отправителя и идентификатор сообщения.';
 const RESEARCH_WORKFLOW = 'Используйте консоль R&D для исследований, переноса очков и работы с диском. Консоль подставляет данные для операции.';
@@ -193,6 +228,9 @@ const INSPECT_REASON: FieldGuide = {
 type FieldGuides = Readonly<Partial<Record<string, FieldGuide>>>;
 
 const FIELD_GUIDES: Readonly<Partial<Record<string, FieldGuides>>> = {
+  'atmos.pump.set_pump_power_request': {
+    enabled: { label: 'Питание насоса', labels: { true: 'Включить', false: 'Выключить' } },
+  },
   'machine.set_power': {
     on: { label: 'Питание', labels: { true: 'Включить', false: 'Выключить' } },
   },

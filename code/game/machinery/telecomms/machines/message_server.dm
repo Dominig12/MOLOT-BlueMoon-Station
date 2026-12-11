@@ -108,7 +108,16 @@
 	if (!decryptkey)
 		decryptkey = GenerateKey()
 	pda_msgs += new /datum/data_pda_msg("System Administrator", "system", "This is an automated message. The messaging system is functioning correctly.")
-	SSnetdm_observe.messenger?.add_server(src)
+
+/obj/machinery/telecomms/message_server/InitNetNode()
+	var/datum/component/netdm_node/node = ..("machine.telecomms.message_server")
+	if(!node)
+		return FALSE
+	node.host_class = "Server"
+	var/instance = node.offer("pda.server", "pda.relay", list("relay" = PROC_REF(netdm_relay_message)), prefix = "msgsrv")
+	node.receive_results("pda.messenger", list("deliver" = PROC_REF(netdm_receive_delivery_receipt)))
+	SSnetdm_observe.integration(/datum/netrun_messenger).add_server(src, instance)
+	return node
 
 /obj/machinery/telecomms/message_server/Destroy()
 	pda_msgs.Cut()
@@ -132,21 +141,6 @@
 	// can't log non-PDA signals
 	if(!toggled)
 		return
-	// Handle new modular computer tablet messages
-	if(istype(signal, /datum/signal/subspace/messaging/tablet_message))
-		var/datum/signal/subspace/messaging/tablet_message/tablet_signal = signal
-		if(!tablet_signal.data["message"] && !tablet_signal.data["photo"])
-			tablet_signal.mark_done()
-			return
-		var/datum/data_pda_msg/M = new(tablet_signal.format_target(), tablet_signal.format_sender(), tablet_signal.format_message(), null, xyz_coords(tablet_signal.source))
-		pda_msgs += M
-		trim_pda_msgs()
-		tablet_signal.data["reject"] = FALSE
-		// pass along
-		if(!relay_information(tablet_signal, /obj/machinery/telecomms/hub))
-			relay_information(tablet_signal, /obj/machinery/telecomms/broadcaster)
-		return
-
 	// Handle legacy PDA signals
 	if(!istype(signal) || !signal.data["message"])
 		return
@@ -266,12 +260,6 @@
 
 /datum/signal/subspace/messaging/tablet_message/proc/format_message()
 	return data["message"]
-
-/datum/signal/subspace/messaging/tablet_message/broadcast()
-	for(var/datum/computer_file/program/messenger/app in data["targets"])
-		if(!QDELETED(app))
-			app.receive_message(src)
-
 
 // Log datums stored by the message server.
 /datum/data_pda_msg

@@ -474,7 +474,58 @@ GLOBAL_LIST_INIT(air_alarm_modes, init_air_alarm_modes())
 	alarm_area = get_area(src)
 	if(alarm_area)
 		LAZYADD(alarm_area.airalarms, src)
-	netdm_refresh_alarm()
+
+/obj/machinery/airalarm/InitNetNode()
+	if(!netdm_station_air_alarm(src))
+		return FALSE
+	var/datum/component/netdm_node/node = ..("machine.atmos.alarm")
+	if(!node)
+		return FALSE
+	netdm_alarm_node = node
+	node.offer("atmos.alarm", "atmos.alarm_state", list(
+		"read" = PROC_REF(netdm_read_alarm),
+		"set_alert" = PROC_REF(netdm_set_alert),
+	))
+	return node
+
+/// A live, read-only snapshot of what the wall panel is measuring.
+/obj/machinery/airalarm/proc/netdm_read_alarm(list/item)
+	var/atom/source = netdm_station_command_source(item)
+	if(!netdm_station_air_alarm(src) || !isatom(source) || is_antag_training_atom(source))
+		return "alarm_outside_station"
+	var/datum/component/netdm_node/node = source.GetComponent(/datum/component/netdm_node)
+	var/atom/position_source = node ? node.position_source() : source
+	var/turf/origin = position_source ? get_turf(position_source) : null
+	if(!origin || !is_station_level(origin.z) || is_antag_training_atom(position_source))
+		return "alarm_outside_station"
+	if(machine_stat & (NOPOWER|BROKEN|MAINT|EMPED) || shorted || buildstage != 2)
+		return "alarm_offline"
+	var/list/payload = netdm_alarm_payload()
+	return payload ? list("result" = payload) : "no_sample"
+
+/// Applies the wall panel's alarm operation to this source.
+/obj/machinery/airalarm/proc/netdm_set_alert(list/item)
+	if(!netdm_station_air_alarm(src))
+		return "alarm_outside_station"
+	var/list/payload = item["payload"]
+	var/mob/living/operator = SSnetdm_observe.integration(/datum/netdm_diagnostics).consume_alarm_action(item, src, payload)
+	if(!operator || !netdm_can_set_alert(operator))
+		return "access_denied"
+	if(machine_stat & (NOPOWER|BROKEN|MAINT|EMPED) || shorted || buildstage != 2 || !alarm_manager)
+		return "alarm_offline"
+	var/area/zone = get_area(src)
+	if(!zone || zone.area_flags & NO_ALERTS)
+		return "alarms_disabled"
+	var/enabled = !!payload["enabled"]
+	var/changed = set_manual_alarm(enabled)
+	if(changed)
+		investigate_log("[enabled ? "raised" : "cleared"] its alarm over netDM by [key_name(operator)]", INVESTIGATE_ATMOS)
+	process_interval = 1
+	process_skips_left = 0
+	update_icon()
+	var/list/sources = alarm_manager.sent_alarms[ALARM_ATMOS]
+	return list("result" = list("ticket" = payload["ticket"], "sourceActive" = !!(sources && (zone in sources)),
+		"zoneAlarm" = !!zone.active_alarms[ALARM_ATMOS], "changed" = !!changed))
 
 /obj/machinery/airalarm/on_area_swap(area/old_area, area/new_area)
 	. = ..()

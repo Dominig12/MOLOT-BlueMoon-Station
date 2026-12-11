@@ -239,6 +239,14 @@
 	build_path = /obj/item/modular_computer/laptop/buildable
 	category = list("initial","Misc")
 
+/datum/design/netdm_cyberdeck
+	name = "Cyberdeck Frame"
+	id = "netdm_cyberdeck"
+	build_type = AUTOLATHE
+	materials = list(/datum/material/iron = 12000, /datum/material/glass = 1500)
+	build_path = /obj/item/modular_computer/laptop/buildable/cyberdeck
+	category = list("initial", "Misc")
+
 /datum/design/tablet
 	name = "Tablet Frame"
 	id = "tablet"

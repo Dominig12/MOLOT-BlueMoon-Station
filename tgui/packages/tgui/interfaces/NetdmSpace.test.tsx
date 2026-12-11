@@ -276,6 +276,18 @@ test('switching service is local and opening its schema is an explicit Host requ
   expect(actions()).toEqual([{ type: 'act/act', payload: { line: 'api machine.control' } }]);
 });
 
+test('equipment actions do not require a Shell presence at a physical terminal', () => {
+  const { actions } = setup({
+    presence: null,
+    hostNode: null,
+    terminal: deviceTerminal,
+    services: [{ node: '2', type: 'machine.control', instance: 'machine.switch', stale: false }],
+  });
+  fireEvent.click(screen.getByText('Выбрать удалённый узел'));
+  fireEvent.click(screen.getByText('Доступные действия'));
+  expect(actions()).toEqual([{ type: 'act/service_command', payload: { line: 'api machine.control' } }]);
+});
+
 test('the vertical tab rail switches and focuses panels without sending commands', () => {
   const { actions } = setup();
   const node = screen.getByRole('tab', { name: 'Карта' });
@@ -483,6 +495,81 @@ test('toolbar selects scan radius and level independently of camera actions', ()
   ]);
 });
 
+test('NETRUN uses the shared service form and receipt on the selected host', () => {
+  const instance = 'pump.nr';
+  const netrun = {
+    entryHost: '6', ready: true, error: null, notice: null, serviceEntries: [],
+    panel: {
+      network: {
+        levels: [1], nodes: [{ id: '1', x: 10, y: 10, z: 1 }, { id: '2', x: 11, y: 10, z: 1 }],
+        edges: [{ a: '1', b: '2' }],
+      },
+      hosts: [
+        { host: '6', node: '1', available: true, services: ['network.shell'] },
+        {
+          host: '8', node: '2', available: true, services: ['machine.node', 'atmos.pump'],
+          serviceInstances: { 'machine.node': 'node.pump', 'atmos.pump': instance },
+        },
+      ],
+      actions: [],
+      presence: { identity: '9', host: '6', state: 'idle' },
+      operations: [],
+    },
+  };
+  const { actions, push } = setup({ access: netrunAccess, presence: null, netrun });
+  openPanel('NETRUN');
+  expect(screen.queryByText('Доступные действия')).toBeNull();
+  fireEvent.click(screen.getByText('Выбрать удалённый узел'));
+  fireEvent.click(screen.getByText('Доступные действия'));
+  expect(actions().at(-1)).toEqual({
+    type: 'act/netrun_service_command', payload: { host: 8, line: 'api atmos.pump' },
+  });
+
+  const reply = (id: number, line: string, record: Record<string, string>) => ({
+    id, line, pending: false, status: 'ok', error: null,
+    records: [Object.entries(record).map(([name, value]) => ({ name, value }))],
+  });
+  const catalogue = reply(1, 'api atmos.pump', {
+    type: 'atmos.pump', command: 'set_pump_power', request: 'atmos.pump.set_pump_power_request',
+  });
+  const schema = reply(2, 'api atmos.pump set_pump_power', {
+    how: 'request', field: 'enabled', type: 'boolean', required: 'yes',
+  });
+  push({ netrun: { ...netrun, serviceEntries: [catalogue] } });
+  fireEvent.click(screen.getByText('Задать питание насоса'));
+  expect(actions().at(-1)).toEqual({
+    type: 'act/netrun_service_command', payload: { host: 8, line: schema.line },
+  });
+
+  push({ netrun: { ...netrun, serviceEntries: [catalogue, schema] } });
+  const enabled = screen.getByRole('combobox', { name: /Питание насоса/ });
+  fireEvent.change(enabled, { target: { value: 'true' } });
+  fireEvent.click(screen.getByText('Отправить команду'));
+  fireEvent.click(screen.getByText('Подтвердить сетевую команду?'));
+  const line = `invoke ${instance} set_pump_power enabled=true`;
+  expect(actions().at(-1)).toEqual({ type: 'act/netrun_service_command', payload: { host: 8, line } });
+
+  const request = reply(3, line, { status: 'sent', operation: '12' });
+  const delivery = { instance, state: 'queued', operation: '12' };
+  push({ netrun: { ...netrun, serviceEntries: [catalogue, schema, { ...request, delivery }] } });
+  expect(screen.getByText('В очереди')).toBeTruthy();
+  expect(screen.queryByText('Насос включён')).toBeNull();
+
+  fireEvent.change(enabled, { target: { value: 'false' } });
+  expect(screen.getByText('В очереди')).toBeTruthy();
+
+  const delivered = { ...request, delivery: { ...delivery, state: 'delivered' } };
+  push({ netrun: { ...netrun, serviceEntries: [catalogue, schema, delivered] } });
+  fireEvent.click(screen.getByText('Показать ответ'));
+  expect(actions().at(-1)).toEqual({
+    type: 'act/netrun_service_command', payload: { host: 8, line: 'result 12' },
+  });
+  const result = reply(4, 'result 12', { enabled: 'true', targetPressure: '101.3' });
+  push({ netrun: { ...netrun, serviceEntries: [catalogue, schema, delivered, result] } });
+  expect(screen.getByText('Насос включён')).toBeTruthy();
+  expect(screen.getByText('101.3')).toBeTruthy();
+});
+
 test('Host schema drives ordinary read-only action through the same shell transport', () => {
   const { push, actions } = setup({
     services: [
@@ -506,6 +593,56 @@ test('Host schema drives ordinary read-only action through the same shell transp
   fireEvent.click(screen.getByText('Отправить запрос'));
   expect(actions().filter(item => item.type === 'act/act').map(item => item.payload.line))
     .toEqual(['api machine.control', 'api machine.control status', 'invoke machine.switch status']);
+});
+
+test('generated equipment asks for a sample directly from the node card', () => {
+  const { actions } = setup({
+    services: [{ node: '1', type: 'station.smes', instance: 'smes.dev', stale: false }],
+  });
+
+  fireEvent.click(screen.getByText('Проверить состояние'));
+  expect(actions().map(item => item.payload.line)).toEqual(['invoke smes.dev diagnose']);
+});
+
+test('equipment shows the last confirmed sample after a failed repeat and matches replies in order', () => {
+  const schemaEntries = [{
+    id: 1, line: 'api machine.fabricator', pending: false, status: 'ok', error: null,
+    records: [[
+      { name: 'type', value: 'machine.fabricator' },
+      { name: 'command', value: 'status' },
+      { name: 'request', value: 'machine.status_request' },
+    ]],
+  }, {
+    id: 2, line: 'api machine.fabricator status', pending: false, status: 'ok', error: null,
+    records: [],
+  }];
+  const instance = 'machine.fabricator.dev';
+  const request = {
+    id: 3, line: `invoke ${instance} status`, pending: false, status: 'ok', error: null,
+    records: [], delivery: { state: 'delivered', operation: '12', instance },
+  };
+  const reply = {
+    id: 4, line: 'result 12', pending: false, status: 'ok', error: null,
+    records: [[{ name: 'sampledAt', value: '150' }, { name: 'reason', value: 'ready' }]],
+  };
+  const { push } = setup({
+    worldTime: 200,
+    services: [{ node: '1', type: 'machine.fabricator', instance, stale: false }],
+    actionEntries: [...schemaEntries, request, reply],
+  });
+
+  fireEvent.click(screen.getByText('Доступные действия'));
+  fireEvent.click(screen.getByText('Получить состояние'));
+  expect(screen.getByText('5 с назад')).toBeTruthy();
+
+  push({ actionEntries: [...schemaEntries, request, reply, {
+    ...request, id: 5, delivery: { state: 'not_delivered', operation: '13', instance },
+  }] });
+  expect(screen.getByText('Предыдущий подтверждённый замер')).toBeTruthy();
+  expect(screen.getByText('5 с назад')).toBeTruthy();
+
+  push({ actionEntries: [...schemaEntries, reply, { ...request, id: 5 }] });
+  expect(screen.queryByText('5 с назад')).toBeNull();
 });
 
 test('stale service remains inspectable but sends no typed commands', () => {

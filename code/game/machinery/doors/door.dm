@@ -73,6 +73,11 @@
 		LAZYSET(context[SCREENTIP_CONTEXT_LMB], INTENT_ANY, (density ? "Открыть" : "Закрыть"))
 		return CONTEXTUAL_SCREENTIP_SET
 
+/obj/machinery/door/InitNetNode(requested = FALSE)
+	if(!requested && !netdm_control_channel())
+		return FALSE
+	return ..("machine.door")
+
 /obj/machinery/door/Initialize(mapload)
 	. = ..()
 	set_init_door_layer()
@@ -81,7 +86,7 @@
 	register_context()
 	GLOB.airlocks += src
 	if(mapload && . != INITIALIZE_HINT_QDEL)
-		SSnetdm_observe?.doors?.queue_mapped_door(src)
+		SSnetdm_observe?.integration(/datum/netrun_door_service)?.queue_mapped_door(src)
 	if(elevator_mode)
 		if(transport_linked_id)
 			elevator_status = LIFT_PLATFORM_LOCKED

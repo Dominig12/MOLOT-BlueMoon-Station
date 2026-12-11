@@ -326,6 +326,7 @@ SUBSYSTEM_DEF(research)
 	autosort_categories()
 	error_design = new
 	error_node = new
+	prepare_netdm_research_import()
 
 	for(var/A in subtypesof(/obj/item/seeds))
 		var/obj/item/seeds/S = A
@@ -340,6 +341,8 @@ SUBSYSTEM_DEF(research)
 	return ..()
 
 /datum/controller/subsystem/research/fire()
+	if(!apply_netdm_research_import())
+		return
 	var/list/techwebs_income = list()	//экземпляр техвеба = биткойны сети в секунду
 	if(multiserver_calculation)
 		for(var/obj/machinery/rnd/server/miner in servers)

@@ -61,17 +61,10 @@
 /datum/netdm_bridge/proc/negotiate(server_id, round_epoch)
 	if(!framed || !connected || owner_fence || handshake_request_id)
 		return null
-	handshake_minor = wire_protocol_minor()
+	handshake_minor = protocol_minor
 	return request(list("op" = "hello", "protocolMajor" = NETDM_IPC_PROTOCOL_MAJOR,
 		"protocolMinor" = handshake_minor, "serverId" = server_id, "roundEpoch" = round_epoch))
 
-/// The wire minor is generated from the contract; only an explicit development override may ask for framed 1.0.
-/datum/netdm_bridge/proc/wire_protocol_minor()
-	// Missing env or any other value keeps the contract version.
-	if(world.GetConfig("env", "NETDM_IPC_PROTOCOL_MINOR") == "0")
-		// Explicit opt-in for the developer stand; the field is still sent, never inferred from absence.
-		return 0
-	return protocol_minor
 /datum/netdm_bridge/proc/recover_session(reason)
 	clear_session()
 	if(framed)

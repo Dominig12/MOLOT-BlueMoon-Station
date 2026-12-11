@@ -330,8 +330,57 @@
 	register_area_apc()
 	update_nightshift_auth_requirement()
 	register_context()
-	if(SSnetdm_observe?.observing() && is_station_level(z) && !is_antag_training_atom(src))
-		SSnetdm_observe.diagnostics?.offer_shell(src)
+
+/obj/machinery/power/apc/InitNetNode()
+	if(!SSnetdm_observe?.observing() || is_antag_training_atom(src))
+		return FALSE
+	var/station_level = is_station_level(z)
+	var/datum/component/netdm_node/node
+	if(station_level)
+		node = ..("machine.apc", mapped_apc = TRUE)
+	else
+		node = netdm_make_node(src, endpoint_type = "machine.apc", mapped_apc = TRUE)
+	if(!node)
+		return FALSE
+	node.host_class = "AccessPoint"
+	node.receive_results("network.diagnostics", list("link_state" = PROC_REF(netdm_receive_link_state)))
+	if(station_level)
+		node.offer("station.power", "station.power_state", list(
+			"diagnose" = PROC_REF(netdm_diagnose),
+			"triage" = netdm_command(PROC_REF(netdm_triage), catalogue_access = TRUE),
+		), prefix = "power")
+		SSnetdm_observe.integration(/datum/netdm_diagnostics)?.offer_shell(node)
+	return node
+
+/obj/machinery/power/apc/netdm_diagnostic_target_allowed()
+	return !QDELETED(src) && anchored && is_station_level(z) && !is_antag_training_atom(src)
+
+/obj/machinery/power/apc/netdm_diagnose_sample()
+	return list(
+		"sampledAt" = round(world.time),
+		"operating" = !!operating,
+		"charge" = round(cell?.charge || 0),
+		"maxCharge" = round(cell?.maxcharge || 0),
+		"reason" = !operating ? "offline" : (machine_stat & MAINT) ? "maintenance" : !cell ? "no_cell" : "ready",
+	)
+
+/obj/machinery/power/apc/proc/netdm_triage(list/item)
+	if(!netdm_station_action_operator(item))
+		return "access_denied"
+	if(!netdm_station_diagnostic_device(src) || !anchored || QDELETED(cell) || (machine_stat & (BROKEN|MAINT|EMPED)))
+		return "device_unavailable"
+	var/static/list/next_at = list()
+	if(!netdm_station_action_ready(next_at, src))
+		return "cooldown"
+	var/node_id = SSnetdm_observe.apc_node_id(src)
+	if(!node_id)
+		return "no_route"
+	if(operating)
+		return "already_operating"
+	if(!SSnetdm_observe.netdm_repair(src, node_id))
+		return "cooldown"
+	next_at[REF(src)] = world.time + 60
+	return list("result" = list("operating" = !!operating, "charge" = round(cell?.charge || 0)))
 
 /obj/machinery/power/apc/add_context(atom/source, list/context, obj/item/held_item, mob/living/user)
 	. = ..()
@@ -340,7 +389,6 @@
 		return CONTEXTUAL_SCREENTIP_SET
 
 /obj/machinery/power/apc/Destroy()
-	SSnetdm_observe?.services?.drop(src)
 	apc_unpark()
 	GLOB.apcs_list -= src
 	GLOB.nightshift_apc_queue -= src
@@ -854,7 +902,7 @@
 		return
 	else if(panel_open && !opened && is_wire_tool(W))
 		wires.interact(user)
-	else if(!panel_open && W.tool_behaviour == TOOL_MULTITOOL && SSnetdm_observe.diagnostics?.open_terminal(src, user))
+	else if(!panel_open && W.tool_behaviour == TOOL_MULTITOOL && SSnetdm_observe.integration(/datum/netdm_diagnostics)?.open_terminal(src, user))
 		return // netDM: a multitool on a closed APC opens the terminal of its network module (network.shell).
 	else
 		return ..()
@@ -987,16 +1035,12 @@
 		update_appearance()
 	return TRUE
 
-/// P13: an emagged APC seeds a rogue network agent on its node when the network-life layer is enabled.
-/// A tool for interested rounds, not default content: without the flags nothing is sent.
-// P13: physical traces of the network population on this APC (ambient beeps, sabotage cooldown).
+/// Physical traces of network agents and their effects on this APC.
 /obj/machinery/power/apc/var/netdm_ambient_at = 0
 /obj/machinery/power/apc/var/netdm_effect_at = 0
 /obj/machinery/power/apc/var/netdm_repair_at = 0
 
 /obj/machinery/power/apc/proc/netdm_emag_intrusion()
-	if(world.GetConfig("env", "NETDM_NET_LIFE") != "1")
-		return
 	if(!SSnetdm_observe?.observing() || !SSnetdm_observe.services)
 		return
 	var/node_id = SSnetdm_observe.apc_node_id(src)
@@ -1126,7 +1170,7 @@
 	)
 	// netDM: the network module of the APC, as a tool for engineers. Hidden unless Observe is on.
 	if(SSnetdm_observe?.observing() && SSnetdm_observe.apc_node_id(src))
-		data["netdm"] = list("available" = TRUE, "state" = netdm_state(), "access" = SSnetdm_observe.diagnostics?.terminal_access(src, user),
+		data["netdm"] = list("available" = TRUE, "state" = netdm_state(), "access" = SSnetdm_observe.integration(/datum/netdm_diagnostics)?.terminal_access(src, user),
 			"agents" = SSnetdm_observe.netdm_life_nodes?["[SSnetdm_observe.apc_node_id(src)]"] || 0)
 	return data
 
@@ -1195,8 +1239,8 @@
 		hijack(usr)
 		return
 	if(action == "netdm_network") // P13: the network window of this APC's module, same access as the panel
-		if(SSnetdm_observe?.observing() && SSnetdm_observe.diagnostics)
-			SSnetdm_observe.diagnostics.open_terminal(src, usr)
+		if(SSnetdm_observe?.observing() && SSnetdm_observe.integration(/datum/netdm_diagnostics))
+			SSnetdm_observe.integration(/datum/netdm_diagnostics).open_terminal(src, usr)
 			return TRUE
 		return
 	if(locked && !area.hasSiliconAccessInArea(usr, PRIVILEGES_SILICON|PRIVILEGES_DRONE) && !failure_timer && action != "toggle_nightshift" && (!integration_cog || !(is_servant_of_ratvar(usr))))

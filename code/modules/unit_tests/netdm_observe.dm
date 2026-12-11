@@ -676,7 +676,7 @@
 
 /datum/unit_test/netdm_observe/area_map/network_diagnostics/proc/ask(obj/machinery/power/apc/apc)
 
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
 
 	var/answered = diagnostics.counters["answered"]
 
@@ -712,7 +712,7 @@
 
 	page = null
 
-	if(!SSnetdm_observe.diagnostics.query_services(asker, apc, service_type, CALLBACK(src, PROC_REF(take_page)), limit, cursor, prefix, max_hops, projection))
+	if(!SSnetdm_observe.integration(/datum/netdm_diagnostics).query_services(asker, apc, service_type, CALLBACK(src, PROC_REF(take_page)), limit, cursor, prefix, max_hops, projection))
 
 		return null
 
@@ -730,7 +730,7 @@
 
 	page = null
 
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
 
 	var/datum/callback/on_answer = CALLBACK(src, PROC_REF(take_page))
 
@@ -760,7 +760,7 @@
 
 	TEST_ASSERT(wait_until_live(), "Observe must publish the initial map ([SSnetdm_observe.observe_state()]).")
 
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
 
 	TEST_ASSERT(diagnostics, "Observe must run network diagnostics.")
 
@@ -1358,1078 +1358,146 @@
 
 
 
-/// P5 canary on the runtime station: the Host ledger takes over the station web. A second server gets the
+/// A queued command keeps its access snapshot and only the matching result can close it.
+/datum/unit_test/netdm_query_replies
+	var/list/answer
 
-/// web's knowledge but not its balance, each server earns into its own wallet, a console buys on its bound
+/datum/unit_test/netdm_query_replies/proc/answered(list/result)
+	answer = result
 
-/// server at the ledger's price, the bounty is paid once, and the legacy web only projects the servers.
+/datum/unit_test/netdm_query_replies/Run()
+	var/datum/netdm_diagnostics/diagnostics = allocate(/datum/netdm_diagnostics)
+	var/datum/netdm_service_lane/lane = allocate(/datum/netdm_service_lane)
+	var/datum/netdm_service_endpoint/endpoint = lane.endpoint_for(src)
+	endpoint.attached_node = "1"
+	endpoint.registered["shell.test"] = TRUE
+	diagnostics.queries["test"] = list("asker" = WEAKREF(src), "provider" = WEAKREF(src), "deadline" = world.time + 10 SECONDS,
+		"operation" = "5", "command" = "run", "instance" = "shell.test", "command_access" = "id:7",
+		"callback" = CALLBACK(src, PROC_REF(answered)))
+	diagnostics.pump_queries(lane)
+	TEST_ASSERT_EQUAL(length(lane.invokes), 1, "The queued shell command is submitted to the lane.")
+	var/list/sent = lane.invokes[1]
+	TEST_ASSERT_EQUAL(sent["command_access"], "id:7", "Transport forwards the access captured at submission.")
+	diagnostics.query_operations["5"] = "test"
+	var/list/receipt = list("operationId" = 5, "command" = "run", "instance" = "shell.other",
+		"outcome" = "rejected_by_world", "reason" = "access_denied")
+	diagnostics.query_answered(receipt)
+	TEST_ASSERT(!answer && diagnostics.queries["test"], "A different service cannot close the query.")
+	receipt["instance"] = "shell.test"
+	diagnostics.query_answered(receipt)
+	TEST_ASSERT_EQUAL(answer?["reason"], "access_denied", "A routed refusal reaches the caller immediately.")
+	TEST_ASSERT_EQUAL(answer?["status"], "refused", "A refusal is distinct from a timeout.")
+	TEST_ASSERT(!length(diagnostics.queries) && !length(diagnostics.query_operations), "The receipt releases its pending query.")
 
+	var/obj/machinery/computer/rdconsole/console = allocate(/obj/machinery/computer/rdconsole, run_loc_floor_bottom_left)
+	var/datum/netdm_research_service/research = allocate(/datum/netdm_research_service)
+	var/list/current = list("deadline" = world.time + 30 SECONDS)
+	var/list/expired = list("best" = "stale")
+	console.netdm_research = list("web" = WEAKREF(console.stored_research), "search" = current)
+	research.servers_found(WEAKREF(console), expired, list("status" = "complete"))
+	TEST_ASSERT(console.netdm_research["search"] == current && !console.netdm_research["instance"], "An old directory reply cannot finish a newer search.")
+
+/// R&D state stays with the world. The console sends requests to a server, and the reply refreshes its data.
 /datum/unit_test/netdm_observe/research_authoritative
 
-
-
-/datum/unit_test/netdm_observe/research_authoritative/proc/host_storages()
-
-	var/datum/http_response/response = world_safe_http_get("[world.GetConfig("env", "NETDM_TEST_HTTP")]/api/research/status", 5 SECONDS)
-
-	var/list/host = response?.status_code == 200 ? json_decode(response.body) : null
-
-	. = list("totals" = host?["totals"])
-
-	for(var/list/row in host?["storages"])
-
-		var/list/available = row["availableMilli"]
-
-		.[row["storage"]] = netdm_number(islist(available) ? available[TECHWEB_POINT_TYPE_GENERIC] : 0) / 1000
-
-
-
-/datum/unit_test/netdm_observe/research_authoritative/proc/wait_answer(datum/netdm_research_shadow/shadow, list/binding)
-
-	var/deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && binding["busy"])
-
-		sleep(2)
-
-	return !binding["busy"]
-
-
-
-/datum/unit_test/netdm_observe/research_authoritative/proc/wait_bound(list/binding)
-
-	var/deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && !binding["bound"])
-
-		sleep(2)
-
-	return binding["bound"]
-
-
-
-/// An available node of the web, not researched or boosted, whose exported cost lies in the range.
-
-/datum/unit_test/netdm_observe/research_authoritative/proc/pick_node(datum/netdm_research_shadow/shadow, datum/techweb/web, low, high, except)
-
-	for(var/id in web.available_nodes)
-
-		if(id == except || web.researched_nodes[id] || web.boosted_nodes[id])
-
-			continue
-
-		var/cost = shadow.catalog_costs[id]
-
-		if(cost >= low && cost <= high)
-
-			return id
-
-
-
-/datum/unit_test/netdm_observe/research_authoritative/Run()
-
-	if(world.GetConfig("env", "NETDM_IPC_MODE") != "v1")
-
-		return
-
-	TEST_ASSERT(wait_until_live(), "Observe must publish the map ([SSnetdm_observe.observe_state()]).")
-
-	var/datum/netdm_research_shadow/shadow = SSnetdm_observe.research
-
-	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-
-	var/obj/machinery/rnd/server/server = locate(/obj/machinery/rnd/server) in SSresearch.servers
-
-	TEST_ASSERT(shadow && lane && server, "The research pilot needs the placed R&D server.")
-
-	var/datum/techweb/web = server.stored_research
-
-	var/obj/machinery/computer/rdconsole/console
-
-	for(var/obj/machinery/computer/rdconsole/candidate in GLOB.machines)
-
-		if(candidate.stored_research == web)
-
-			console = candidate
-
-			break
-
-	TEST_ASSERT(console, "The runtime station needs an R&D console on the station web.")
-
-
-
-	// A second server of the same web, next to the console.
-
-	var/obj/machinery/rnd/server/second
-
-	for(var/range in 1 to 4)
-
-		for(var/turf/open/floor/spot in orange(range, console))
-
-			if(!spot.is_blocked_turf(TRUE) && !(locate(/obj/machinery/rnd/server) in spot))
-
-				second = allocate(/obj/machinery/rnd/server, spot)
-
-				break
-
-		if(second)
-
-			break
-
-	TEST_ASSERT(second?.stored_research == web, "The second server must join the station web.")
-
-	var/datum/component/netdm_node/second_node = second.GetComponent(/datum/component/netdm_node)
-
-	var/second_storage = shadow.servers[WEAKREF(second)]
-
-	var/treasury = shadow.treasury_of(web)
-
-	TEST_ASSERT(second_storage && treasury && second_storage != treasury, "Both servers need storages: [shadow.state()]")
-
-	var/deadline = world.time + 2 MINUTES
-
-	while(world.time < deadline && !(shadow.synchronized() && lane.ready(second_node, "research.[second_storage]")))
-
-		sleep(5)
-
-	TEST_ASSERT(shadow.synchronized(), "The mirror must catch up before the switch: [shadow.state()] [json_encode(shadow.notes)]")
-
-
-
-	// The switch: the treasury keeps the web's pool, the second server gets knowledge only.
-
-	web.add_point_list(list(TECHWEB_POINT_TYPE_GENERIC = 30000), FALSE)
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && !shadow.synchronized())
-
-		sleep(2)
-
-	TEST_ASSERT(shadow.authorize(), "The ledger must take over: [shadow.state()]")
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && !shadow.synchronized())
-
-		sleep(2)
-
-	var/list/wallets = host_storages()
-
-	TEST_ASSERT(wallets[treasury] >= 30000, "The treasury keeps the web's pool: [json_encode(wallets)]")
-
-	TEST_ASSERT(wallets[second_storage] < 100, "The second server gets no copy of the balance: [json_encode(wallets)]")
-
-
-
-	// Legacy writers reach the treasury; the legacy balance is only a projection.
-
-	var/legacy_before = web.research_points[TECHWEB_POINT_TYPE_GENERIC]
-
-	web.add_point_list(list(TECHWEB_POINT_TYPE_GENERIC = 1000), FALSE)
-
-	TEST_ASSERT_EQUAL(web.research_points[TECHWEB_POINT_TYPE_GENERIC], legacy_before, "Legacy points must not change the projection directly.")
-
-	// The price never rewrites the shared node, even with a boost.
-
-	var/boosted_id = pick_node(shadow, web, 200, 100000)
-
-	TEST_ASSERT(boosted_id, "The station web needs a node to price.")
-
-	var/datum/techweb_node/boosted = SSresearch.techweb_node_by_id(boosted_id)
-
-	var/list/costs_before = boosted.research_costs.Copy()
-
-	web.boosted_nodes[boosted_id] = list(TECHWEB_POINT_TYPE_GENERIC = 100)
-
-	var/list/first_price = boosted.get_price(web)
-
-	var/list/second_price = boosted.get_price(web)
-
-	web.boosted_nodes -= boosted_id
-
-	TEST_ASSERT_EQUAL(first_price[TECHWEB_POINT_TYPE_GENERIC], second_price[TECHWEB_POINT_TYPE_GENERIC], "A price read twice must not change.")
-
-	TEST_ASSERT_EQUAL(boosted.research_costs[TECHWEB_POINT_TYPE_GENERIC], costs_before[TECHWEB_POINT_TYPE_GENERIC], "get_price must not rewrite the node cost.")
-
-
-
-	// A purchase on the treasury: the ledger's price, the node in the legacy web, one bounty.
-
-	shadow.bind_server(console, treasury)
-
-	var/list/binding = shadow.bindings[WEAKREF(console)]
-
-	TEST_ASSERT(wait_bound(binding), "The console must be confirmed by its server over the network: [json_encode(binding)]")
-
-	var/node_id = pick_node(shadow, web, 1, 20000)
-
-	TEST_ASSERT(node_id, "The station web needs an affordable node.")
-
-	var/datum/bank_account/science = SSeconomy.get_dep_account(ACCOUNT_SCI)
-
-	var/money = science?.account_balance
-
-	TEST_ASSERT(console.research_node(node_id, null), "The console must send the purchase.")
-
-	TEST_ASSERT(wait_answer(shadow, binding), "The server must answer the purchase.")
-
-	TEST_ASSERT(web.researched_nodes[node_id], "The purchase must reach the legacy web for lathes: [json_encode(shadow.notes)] [shadow.state()]")
-
-	if(science)
-
-		TEST_ASSERT_EQUAL(science.account_balance - money, web.pays_research_bounty ? SSeconomy.techweb_bounty : 0, "One purchase pays one bounty.")
-
-	var/list/after = host_storages()
-
-	TEST_ASSERT(after[treasury] <= wallets[treasury] + 1000 + 300 - shadow.catalog_costs[node_id] + 1, "The treasury pays the price: [json_encode(after)]")
-
-
-
-	// The second server holds only its own income, yet its console spends the network's account: the
-
-	// treasury it reaches pays what it lacks. A node above the whole account is refused by the ledger.
-
-	shadow.bind_server(console, second_storage)
-
-	binding = shadow.bindings[WEAKREF(console)]
-
-	TEST_ASSERT(wait_bound(binding), "The console must reach the second server.")
-
-	var/list/pool_before = host_storages()
-
-	TEST_ASSERT(binding["available"] >= pool_before[treasury] - 1, "The console sees the network's account: [json_encode(binding)] [json_encode(pool_before)]")
-
-	var/expensive = pick_node(shadow, web, 2000, min(binding["available"] - 1, 1000000000))
-
-	TEST_ASSERT(expensive, "The station web needs an expensive node within the account.")
-
-	TEST_ASSERT(console.research_node(expensive, null), "The console must send the second purchase.")
-
-	TEST_ASSERT(wait_answer(shadow, binding), "The second server must answer.")
-
-	TEST_ASSERT(web.researched_nodes[expensive], "The network's account pays for the empty server: [shadow.state()] [json_encode(shadow.notes)]")
-
-	var/list/pool_after = host_storages()
-
-	TEST_ASSERT(pool_after[treasury] < pool_before[treasury] - 1000 && pool_after[second_storage] >= 0,
-
-		"The treasury pays what the second server lacks: [json_encode(pool_before)] -> [json_encode(pool_after)]")
-
-	var/unaffordable = pick_node(shadow, web, binding["available"] + 1, 1000000000, expensive)
-
-	if(unaffordable)
-
-		var/refused_before = shadow.purchase_outcomes["insufficient_points"] || 0
-
-		TEST_ASSERT(console.research_node(unaffordable, null), "The console must send the third purchase.")
-
-		TEST_ASSERT(wait_answer(shadow, binding), "The second server must answer.")
-
-		TEST_ASSERT(!web.researched_nodes[unaffordable], "A node above the whole account cannot be bought.")
-
-		TEST_ASSERT_EQUAL((shadow.purchase_outcomes["insufficient_points"] || 0) - refused_before, 1, "The refusal comes from the ledger.")
-
-
-
-	// A forced unlock pays no bounty; each server earns its own income.
-
-	money = science?.account_balance
-
-	var/forced = pick_node(shadow, web, 0, 1000000000, expensive)
-
-	web.research_node_id(forced, TRUE, FALSE)
-
-	if(science)
-
-		TEST_ASSERT_EQUAL(science.account_balance, money, "A forced unlock pays no bounty.")
-
-	// Income depends on the room: two servers heat it past their tolerance within a minute and earn nothing,
-
-	// as in legacy. The test raises the tolerance so that the measured window has income.
-
-	server.temp_tolerance_high = 1000
-
-	second.temp_tolerance_high = 1000
-
-	sleep(4 SECONDS)
-
-	var/list/earlier = host_storages()
-
-	sleep(4 SECONDS)
-
-	deadline = world.time + 20 SECONDS
-
-	while(world.time < deadline && !shadow.synchronized())
-
-		sleep(2)
-
-	var/list/later = host_storages()
-
-	TEST_ASSERT(later[treasury] > earlier[treasury] && later[second_storage] > earlier[second_storage],
-
-		"Both servers must earn into their own wallets: [json_encode(earlier)] -> [json_encode(later)]")
-
-	var/list/rate_a = shadow.server_rates[treasury]
-
-	var/list/rate_b = shadow.server_rates[second_storage]
-
-	TEST_ASSERT(rate_a && rate_b && rate_a[TECHWEB_POINT_TYPE_GENERIC] > 0 && abs(rate_a[TECHWEB_POINT_TYPE_GENERIC] - rate_b[TECHWEB_POINT_TYPE_GENERIC]) < 0.01,
-
-		"Diminishing returns count the servers of the domain: [json_encode(rate_a)] [json_encode(rate_b)]")
-
-	var/list/totals = later["totals"]
-
-	TEST_ASSERT(totals?["balanced"], "The Host ledger must stay balanced: [json_encode(totals)]")
-
-	TEST_ASSERT_EQUAL(shadow.counters["rejected"] + shadow.counters["dropped"], 0, "Every ledger event must be accepted: [json_encode(shadow.notes)]")
-
-	log_world("netDM research ledger: [shadow.state()] wallets=[json_encode(later)]")
-
-
-
-/// P6 on the runtime station under the ledger: two servers of the station web exchange knowledge over the
-
-/// network, points move between them only by a transfer that commits once, and a disk carries knowledge
-
-/// without points or bounty.
-
-/datum/unit_test/netdm_observe/research_p6
-
-
-
-/// Storage ID -> list("unlocked", "available") from the Host ledger, plus "totals".
-
-/datum/unit_test/netdm_observe/research_p6/proc/host_rows()
-
-	var/datum/http_response/response = world_safe_http_get("[world.GetConfig("env", "NETDM_TEST_HTTP")]/api/research/status", 5 SECONDS)
-
-	var/list/host = response?.status_code == 200 ? json_decode(response.body) : null
-
-	. = list("totals" = host?["totals"])
-
-	for(var/list/row in host?["storages"])
-
-		var/list/available = row["availableMilli"]
-
-		.[row["storage"]] = list("unlocked" = netdm_number(row["unlocked"]),
-
-			"available" = netdm_number(islist(available) ? available[TECHWEB_POINT_TYPE_GENERIC] : 0) / 1000)
-
-
-
-/datum/unit_test/netdm_observe/research_p6/proc/wait_bound(datum/netdm_research_shadow/shadow, console)
-
-	var/list/binding = shadow.bindings[WEAKREF(console)]
-
-	var/deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && !binding?["bound"])
-
-		sleep(2)
-
-	return binding?["bound"]
-
-
-
-/datum/unit_test/netdm_observe/research_p6/Run()
-
-	if(world.GetConfig("env", "NETDM_IPC_MODE") != "v1")
-
-		return
-
-	TEST_ASSERT(wait_until_live(), "Observe must publish the map ([SSnetdm_observe.observe_state()]).")
-
-	var/datum/netdm_research_shadow/shadow = SSnetdm_observe.research
-
-	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-
-	var/obj/machinery/rnd/server/server = locate(/obj/machinery/rnd/server) in SSresearch.servers
-
-	TEST_ASSERT(shadow && lane && server, "The research pilot needs the placed R&D server.")
-
-	var/datum/techweb/web = server.stored_research
-
-	var/obj/machinery/computer/rdconsole/console
-
-	for(var/obj/machinery/computer/rdconsole/candidate in GLOB.machines)
-
-		if(candidate.stored_research == web)
-
-			console = candidate
-
-			break
-
-	TEST_ASSERT(console, "The runtime station needs an R&D console on the station web.")
-
-	var/deadline = world.time + 2 MINUTES
-
-	while(world.time < deadline && !shadow.authoritative)
-
-		shadow.authorize()
-
-		sleep(5)
-
-	TEST_ASSERT(shadow.authoritative, "The ledger must take over: [shadow.state()]")
-
-
-
-	var/obj/machinery/rnd/server/second
-
-	for(var/range in 1 to 4)
-
-		for(var/turf/open/floor/spot in orange(range, console))
-
-			if(!spot.is_blocked_turf(TRUE) && !(locate(/obj/machinery/rnd/server) in spot))
-
-				second = allocate(/obj/machinery/rnd/server, spot)
-
-				break
-
-		if(second)
-
-			break
-
-	TEST_ASSERT(second?.stored_research == web, "The second server must join the station web.")
-
-	var/datum/component/netdm_node/second_node = second.GetComponent(/datum/component/netdm_node)
-
-	var/second_storage = shadow.servers[WEAKREF(second)]
-
-	var/treasury = shadow.treasury_of(web)
-
-	deadline = world.time + 60 SECONDS
-
-	while(world.time < deadline && !(shadow.storage_domains[second_storage] && shadow.synchronized() && lane.ready(second_node, "research.[second_storage]")))
-
-		sleep(5)
-
-	TEST_ASSERT(shadow.storage_domains[second_storage] == "station", "The second server serves the station domain: [shadow.state()]")
-
-
-
-	// Knowledge sync: the new server learns everything the treasury knows, over the network.
-
-	var/list/rows
-
-	deadline = world.time + 90 SECONDS
-
-	while(world.time < deadline)
-
-		rows = host_rows()
-
-		if(rows[second_storage] && rows[treasury] && rows[second_storage]["unlocked"] >= rows[treasury]["unlocked"])
-
-			break
-
-		sleep(1 SECONDS)
-
-	TEST_ASSERT(rows[second_storage]["unlocked"] >= rows[treasury]["unlocked"],
-
-		"The second server must learn the treasury's knowledge: [json_encode(rows)] [json_encode(shadow.sync_pairs)]")
-
-	TEST_ASSERT(rows[second_storage]["available"] < 1000, "Knowledge sync moves no points: [json_encode(rows)]")
-
-
-
-	// The console of the second server sees the network's account, not only its server's wallet.
-
-	shadow.bind_server(console, second_storage)
-
-	TEST_ASSERT(wait_bound(shadow, console), "The console must reach the second server.")
-
-	var/list/before = host_rows()
-
-	var/list/binding = shadow.bindings[WEAKREF(console)]
-
-	TEST_ASSERT(binding["available"] >= before[second_storage]["available"] + before[treasury]["available"] - 100,
-
-		"The account sums the servers the console's server reaches: [json_encode(binding)] [json_encode(before)]")
-
-	var/list/after
-
-	var/list/totals = before["totals"]
-
-	TEST_ASSERT(totals?["balanced"], "The ledger balances: [json_encode(totals)]")
-
-
-
-	// A disk: written from the treasury without a bounty, restored into the second server without points.
-
-	console.t_disk = new /obj/item/disk/tech_disk(console)
-
-	shadow.bind_server(console, treasury)
-
-	TEST_ASSERT(wait_bound(shadow, console), "The console must reach the treasury.")
-
-	var/datum/bank_account/science = SSeconomy.get_dep_account(ACCOUNT_SCI)
-
-	var/money = science?.account_balance
-
-	TEST_ASSERT(shadow.console_disk(console, "loadTech", list()), "The console must write the disk through its server.")
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && length(shadow.disk_ops))
-
-		sleep(2)
-
-	TEST_ASSERT(console.t_disk.netdm_disk && (shadow.counters["disk_written"] || shadow.counters["disk_unchanged"]),
-
-		"The server must write the disk: [shadow.state()]")
-
-	if(science)
-
-		TEST_ASSERT_EQUAL(science.account_balance, money, "Writing a disk pays no bounty.")
-
-	shadow.bind_server(console, second_storage)
-
-	TEST_ASSERT(wait_bound(shadow, console), "The console must reach the second server again.")
-
-	before = host_rows()
-
-	// The disk's legacy copy is not what it holds: a node put there by hand must not reach the web.
-
-	var/leak
-
-	for(var/id in shadow.catalog_costs)
-
-		if(!console.stored_research.researched_nodes[id] && !console.stored_research.hidden_nodes[id] && !SSresearch.techweb_nodes_starting[id] && SSresearch.techweb_node_by_id(id))
-
-			leak = id
-
-			break
-
-	TEST_ASSERT(leak, "The catalog needs a node the console's web has not researched.")
-
-	console.t_disk.stored_research.research_node_id(leak, TRUE, FALSE)
-
-	TEST_ASSERT(shadow.console_disk(console, "uploadDisk", list("type" = "tech")), "The console must restore the disk through its server.")
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && length(shadow.disk_ops))
-
-		sleep(2)
-
-	TEST_ASSERT(shadow.counters["disk_restored"] || shadow.counters["disk_unchanged"], "The server must answer the restore: [shadow.state()]")
-
-	after = host_rows()
-
-	TEST_ASSERT(after[second_storage]["available"] - before[second_storage]["available"] < 100, "A restore brings no points: [json_encode(after)]")
-
-	sleep(3 SECONDS) // The knowledge log is read after the answer.
-
-	TEST_ASSERT(!console.stored_research.researched_nodes[leak], "A restore loads what the ledger wrote, not the disk's legacy copy.")
-
-
-
-	// ResearchEvidence: points from an analyzer go to the server its console is bound to, not to the coordinator.
-
-	var/obj/machinery/rnd/destructive_analyzer/analyzer = allocate(/obj/machinery/rnd/destructive_analyzer, get_turf(console))
-
-	analyzer.linked_console = console
-
-	before = host_rows()
-
-	web.add_point_list(list(TECHWEB_POINT_TYPE_GENERIC = 100000), source = analyzer)
-
-	deadline = world.time + 30 SECONDS
-
-	after = before
-
-	while(world.time < deadline && after[second_storage]["available"] - before[second_storage]["available"] < 100000)
-
-		sleep(1 SECONDS)
-
-		after = host_rows()
-
-	TEST_ASSERT(after[second_storage]["available"] - before[second_storage]["available"] >= 100000 && after[treasury]["available"] - before[treasury]["available"] < 100000,
-
-		"Evidence points reach the analyzer's server, not the coordinator: [json_encode(before)] -> [json_encode(after)] [shadow.state()]")
-
-	analyzer.linked_console = null
-
-
-
-	// A disk restored into a server of another web while the answer to the console is lost (§13.6, §13.8).
-
-	// The world learns what a server knows from the server's own log, so the node still reaches the web
-
-	// its machines read, without a bounty. A forced unlock gives the station web a node no fresh web has.
-
-	var/extra
-
-	for(var/id in shadow.catalog_costs)
-
-		if(!web.researched_nodes[id] && !web.hidden_nodes[id] && !SSresearch.techweb_nodes_starting[id] && SSresearch.techweb_node_by_id(id))
-
-			extra = id
-
-			break
-
-	TEST_ASSERT(extra, "The catalog needs a node the station web has not researched.")
-
-	web.research_node_id(extra, TRUE, FALSE)
-
-	shadow.bind_server(console, treasury)
-
-	TEST_ASSERT(wait_bound(shadow, console), "The console must reach the treasury for the second disk.")
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && !shadow.synchronized())
-
-		sleep(2)
-
-	TEST_ASSERT(shadow.synchronized(), "The forced unlock must reach the ledger: [shadow.state()]")
-
-	TEST_ASSERT(shadow.console_disk(console, "loadTech", list()), "The console must write the disk again.")
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && length(shadow.disk_ops))
-
-		sleep(2)
-
-	TEST_ASSERT(!length(shadow.disk_ops), "The server must write the second disk: [shadow.state()]")
-
-
-
-	var/datum/techweb/isolated/foreign = allocate(/datum/techweb/isolated)
-
-	var/obj/machinery/rnd/server/outpost
-
-	for(var/range in 1 to 5)
-
-		for(var/turf/open/floor/spot in orange(range, console))
-
-			if(!spot.is_blocked_turf(TRUE) && !(locate(/obj/machinery/rnd/server) in spot))
-
-				outpost = allocate(/obj/machinery/rnd/server, spot)
-
-				break
-
-		if(outpost)
-
-			break
-
-	TEST_ASSERT(outpost, "The outpost server needs a free tile.")
-
-	// The web is set before the pilot's next round registers the storage: its domain is that web for life.
-
-	SEND_SIGNAL(outpost, COMSIG_ATOM_SET_TECHWEB, foreign)
-
-	TEST_ASSERT(outpost.stored_research == foreign && !foreign.researched_nodes[extra], "The outpost serves a fresh web of its own.")
-
-	var/outpost_storage = shadow.servers[WEAKREF(outpost)]
-
-	var/datum/component/netdm_node/outpost_node = outpost.GetComponent(/datum/component/netdm_node)
-
-	deadline = world.time + 60 SECONDS
-
-	while(world.time < deadline && !(shadow.storage_domains[outpost_storage] && shadow.owns(foreign) && shadow.synchronized() && lane.ready(outpost_node, "research.[outpost_storage]")))
-
-		sleep(5)
-
-	TEST_ASSERT(shadow.owns(foreign) && shadow.storage_domains[outpost_storage] && shadow.storage_domains[outpost_storage] != "station",
-
-		"The outpost must be the server of its own research domain: [shadow.storage_domains[outpost_storage]] [shadow.state()]")
-
-
-
-	var/projected = shadow.counters["projected"]
-
-	var/restored = shadow.counters["disk_restored"]
-
-	money = science?.account_balance
-
-	// Sent from the console's node without a pending disk operation: the answer that returns finds nobody
-
-	// waiting, exactly as after a console that gave up, was rebuilt or lost its session.
-
-	var/datum/component/netdm_node/console_node = console.GetComponent(/datum/component/netdm_node)
-
-	TEST_ASSERT(lane.invoke(console_node, "research.[outpost_storage]", "restore", "dk-lost-[rand(1, 99999)]",
-
-		list("disk" = console.t_disk.netdm_disk), null), "The restore must be sent over the network.")
-
-	deadline = world.time + 90 SECONDS
-
-	while(world.time < deadline && !foreign.researched_nodes[extra])
-
-		sleep(1 SECONDS)
-
-	after = host_rows()
-
-	TEST_ASSERT(foreign.researched_nodes[extra],
-
-		"The restored node must reach the outpost's web without the answer: [json_encode(after[outpost_storage])] due=[json_encode(shadow.knowledge_due)] [shadow.state()] [json_encode(shadow.notes)]")
-
-	TEST_ASSERT(shadow.counters["projected"] > projected, "The node came from the server's knowledge log: [shadow.state()]")
-
-	TEST_ASSERT_EQUAL(shadow.counters["disk_restored"], restored, "No answer was applied for the lost restore.")
-
-	TEST_ASSERT(after[outpost_storage]["unlocked"] >= length(SSresearch.techweb_nodes_starting) + 1, "The ledger holds the restored knowledge: [json_encode(after)]")
-
-	if(science)
-
-		TEST_ASSERT_EQUAL(science.account_balance, money, "Projected knowledge pays no bounty.")
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && (length(shadow.knowledge_due) || shadow.knowledge_inflight))
-
-		sleep(5)
-
-	TEST_ASSERT(!length(shadow.knowledge_due) && shadow.knowledge_upto[outpost_storage] > 0,
-
-		"Every knowledge log must be read to its end: [json_encode(shadow.knowledge_due)] [json_encode(shadow.knowledge_upto)]")
-
-
-
-	// The console chooses its server by asking the network (design 13.3, 14.5): the APC of its zone lists
-
-	// the research servers it reaches, and the console takes one of its own web. The outpost server
-
-	// is reachable too, but serves another web and is never chosen.
-
-	var/list/fillers = list()
-
-	for(var/index in 1 to 3)
-
-		var/obj/machinery/netdm_test_machine/device = allocate(/obj/machinery/netdm_test_machine, get_turf(console))
-
-		var/datum/component/netdm_node/device_node = netdm_make_node(device, NETDM_MOUNT_FIXED, 3)
-
-		for(var/slot in 1 to 8)
-
-			var/instance = "research.0-p10.[index].[slot]"
-
-			lane.offer(device_node, instance, "research.server", "research.status", 1)
-
-			fillers[instance] = device_node
-
-	deadline = world.time + 30 SECONDS
-
-	var/ready_fillers = 0
-
-	while(world.time < deadline)
-
-		ready_fillers = 0
-
-		for(var/instance in fillers)
-
-			ready_fillers += !!lane.ready(fillers[instance], instance)
-
-		if(ready_fillers == length(fillers))
-
-			break
-
-		sleep(2)
-
-	TEST_ASSERT_EQUAL(ready_fillers, length(fillers), "The first page must be filled with services that have no eligible R&D storage.")
-
-	var/list/selection = list("best_hops" = INFINITY)
-
-	shadow.consider_server_page(selection, list("items" = list(list("instance" = "research.[treasury]", "hops" = 4))), web)
-
-	shadow.consider_server_page(selection, list("items" = list(list("instance" = "research.[second_storage]", "hops" = 2))), web)
-
-	TEST_ASSERT_EQUAL(selection["best"], second_storage, "A nearer server on a later page replaces the current candidate.")
-
-	var/pages_before = SSnetdm_observe.diagnostics.counters["pages"]
-
-	var/chosen_by_query = shadow.counters["server_by_query"]
-
-	shadow.bindings -= WEAKREF(console)
-
-	TEST_ASSERT(shadow.bind_nearest(console), "The console must look for a server.")
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && !shadow.bindings[WEAKREF(console)])
-
-		sleep(2)
-
-	binding = shadow.bindings[WEAKREF(console)]
-
-	TEST_ASSERT(binding && (binding["storage"] == treasury || binding["storage"] == second_storage),
-
-		"The console must choose a server of its own web: [json_encode(binding)] [shadow.state()] [SSnetdm_observe.diagnostics.state()]")
-
-	TEST_ASSERT_EQUAL(shadow.counters["server_by_query"], chosen_by_query + 1, "The choice came from the network's answer, not from the map distance.")
-
-	TEST_ASSERT(SSnetdm_observe.diagnostics.counters["pages"] >= pages_before + 2, "R&D must read past the first page.")
-
-	TEST_ASSERT(wait_bound(shadow, console), "The chosen server must confirm the binding over the network.")
-
-	TEST_ASSERT_EQUAL(shadow.counters["rejected"] + shadow.counters["dropped"], 0, "Every ledger event must be accepted: [json_encode(shadow.notes)]")
-
-	log_world("netDM research P6: [shadow.state()] rows=[json_encode(after)]")
-
-
-
-/// The outbox of purchases (§13.5) on the runtime station under the ledger. A purchase whose answer never
-
-/// reaches the console is still applied to the world from the ledger's outbox: the node for lathes, one
-
-/// bounty, the research log. An effect the Host delivers again is not applied again, and a purchase whose
-
-/// answer arrives is settled once by the answer and never a second time by the outbox.
-
-/datum/unit_test/netdm_observe/research_authoritative/outbox
-
-
-
-/// The outbox as the Host ledger sees it: list("pending", "settled" = list(result -> count)).
-
-/datum/unit_test/netdm_observe/research_authoritative/outbox/proc/host_effects()
-
-	var/datum/http_response/response = world_safe_http_get("[world.GetConfig("env", "NETDM_TEST_HTTP")]/api/research/status", 5 SECONDS)
-
-	var/list/host = response?.status_code == 200 ? json_decode(response.body) : null
-
-	return host?["effects"]
-
-
-
-/// Waits until this world reported every settlement and the ledger has nothing pending.
-
-/datum/unit_test/netdm_observe/research_authoritative/outbox/proc/wait_reported(datum/netdm_research_shadow/shadow)
-
-	var/deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline)
-
-		if(!length(shadow.effect_acks) && !shadow.effects_inflight)
-
-			var/list/effects = host_effects()
-
-			if(effects && !effects["pending"])
-
-				return effects
-
-		sleep(5)
-
+/datum/unit_test/netdm_observe/research_authoritative/proc/placed_console(datum/techweb/web)
+	for(var/obj/machinery/computer/rdconsole/console in GLOB.machines)
+		if(console.stored_research == web && console.research_control && !console.locked && console.is_operational())
+			return console
 	return null
 
+/datum/unit_test/netdm_observe/research_authoritative/proc/wait_for_view(obj/machinery/computer/rdconsole/console, minimum_points = 0)
+	var/deadline = world.time + 30 SECONDS
+	while(world.time < deadline)
+		SSnetdm_observe.integration(/datum/netdm_research_service).console_ui(console, list())
+		var/list/view = console.netdm_research
+		var/list/points = view?["points"]
+		if(view?["instance"] && !view["pending"] && islist(view["nodes"]) && isnum(points?[TECHWEB_POINT_TYPE_GENERIC]) && points[TECHWEB_POINT_TYPE_GENERIC] >= minimum_points)
+			return view
+		sleep(2)
+	return null
 
+/datum/unit_test/netdm_observe/research_authoritative/proc/pick_purchase(datum/techweb/web)
+	for(var/node_id in web.available_nodes)
+		if(web.researched_nodes[node_id] || web.hidden_nodes[node_id])
+			continue
+		var/datum/techweb_node/node = SSresearch.techweb_node_by_id(node_id)
+		var/list/price = node?.get_price(web)
+		if(price?[TECHWEB_POINT_TYPE_GENERIC] > 100 && web.can_afford(price))
+			return node_id
+	return null
 
-/datum/unit_test/netdm_observe/research_authoritative/outbox/proc/settled_total(list/effects)
+/datum/unit_test/netdm_observe/research_authoritative/proc/wait_for_purchase(datum/techweb/web, node_id)
+	var/deadline = world.time + 30 SECONDS
+	while(world.time < deadline)
+		if(web.researched_nodes[node_id])
+			return TRUE
+		sleep(2)
+	return FALSE
 
-	. = 0
-
-	var/list/settled = effects?["settled"]
-
-	for(var/result in settled)
-
-		. += settled[result]
-
-
-
-/datum/unit_test/netdm_observe/research_authoritative/outbox/Run()
-
+/datum/unit_test/netdm_observe/research_authoritative/Run()
 	if(world.GetConfig("env", "NETDM_IPC_MODE") != "v1")
-
 		return
-
-	TEST_ASSERT(wait_until_live(), "Observe must publish the map ([SSnetdm_observe.observe_state()]).")
-
-	var/datum/netdm_research_shadow/shadow = SSnetdm_observe.research
-
-	var/obj/machinery/rnd/server/server = locate(/obj/machinery/rnd/server) in SSresearch.servers
-
-	TEST_ASSERT(shadow && server, "The research pilot needs the placed R&D server.")
-
-	var/datum/techweb/web = server.stored_research
-
-	var/obj/machinery/computer/rdconsole/console
-
-	for(var/obj/machinery/computer/rdconsole/candidate in GLOB.machines)
-
-		if(candidate.stored_research == web)
-
-			console = candidate
-
-			break
-
+	TEST_ASSERT(wait_until_live(), "Observe must publish the map.")
+	var/datum/techweb/web = SSresearch.science_tech
+	var/obj/machinery/computer/rdconsole/console = placed_console(web)
 	TEST_ASSERT(console, "The runtime station needs an R&D console on the station web.")
 
-	var/deadline = world.time + 2 MINUTES
-
-	while(world.time < deadline && !shadow.authoritative)
-
-		shadow.authorize()
-
-		sleep(5)
-
-	TEST_ASSERT(shadow.authoritative, "The ledger must take over: [shadow.state()]")
-
-	var/treasury = shadow.treasury_of(web)
-
 	web.add_point_list(list(TECHWEB_POINT_TYPE_GENERIC = 30000), FALSE)
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && !shadow.synchronized())
-
-		sleep(2)
-
-	shadow.bind_server(console, treasury)
-
-	var/list/binding = shadow.bindings[WEAKREF(console)]
-
-	TEST_ASSERT(wait_bound(binding), "The console must be confirmed by its server over the network: [json_encode(binding)]")
-
-	var/list/outbox_before = wait_reported(shadow)
-
-	TEST_ASSERT(outbox_before, "Earlier purchases must be settled first: [json_encode(host_effects())] [shadow.state()]")
-
-	var/datum/bank_account/science = SSeconomy.get_dep_account(ACCOUNT_SCI)
-
-	var/bounty = (science && web.pays_research_bounty) ? SSeconomy.techweb_bounty : 0
-
-
-
-	// Simulate an admission followed by a timeout before any purchase result.
-
-	// The real request still reaches the ledger, and its outbox brings the effect to the world.
-
-	var/lost_node = pick_node(shadow, web, 1, 12000)
-
-	TEST_ASSERT(lost_node, "The station web needs an affordable node.")
-
-	var/money = science?.account_balance
-
+	var/balance = web.research_points[TECHWEB_POINT_TYPE_GENERIC]
+	var/list/view = wait_for_view(console, balance)
+	TEST_ASSERT(view, "The console must receive points and node data from an R&D server.")
+	var/node_id = pick_purchase(web)
+	TEST_ASSERT(node_id, "The station web needs an affordable node.")
 	var/logs = length(web.research_logs)
 
-	var/recovered = shadow.effect_counters["recovered"]
-
-	TEST_ASSERT(console.research_node(lost_node, null), "The console must send the purchase.")
-
-	var/key = binding["busy"]
-
-	var/list/purchase = shadow.purchases[key]
-
-	TEST_ASSERT(key && purchase, "The purchase must be in flight: [json_encode(binding)]")
-
-	var/operation_id = "outbox-timeout-test"
-
-	shadow.purchase_accepted(key, null, list("ok" = TRUE, "result" = list("value" = list("operationId" = operation_id))))
-
-	TEST_ASSERT_EQUAL(shadow.purchase_keys[operation_id], key, "The accepted purchase is correlated by its operation.")
-
-	purchase["created"] = world.time - 30 SECONDS
-
-	shadow.expire_purchases()
-
-	TEST_ASSERT(!shadow.purchases[key] && !shadow.purchase_keys[operation_id] && !binding["busy"],
-		"Timeout clears the pending purchase, correlation and console busy state.")
-
-	TEST_ASSERT(!web.researched_nodes[lost_node] && shadow.unanswered[key], "A purchase without an answer changes nothing yet.")
-
-	var/effect_id = "[treasury]/[key]"
-
-	deadline = world.time + 30 SECONDS
-
-	while(world.time < deadline && !shadow.settled_effects[effect_id])
-
-		sleep(2)
-
-	TEST_ASSERT(shadow.settled_effects[effect_id] == (bounty ? "paid" : "unpaid"),
-
-		"The outbox must bring the lost purchase to the world: [shadow.settled_effects[effect_id]] [shadow.state()] [json_encode(shadow.notes)]")
-
-	TEST_ASSERT(web.researched_nodes[lost_node], "The node must reach the legacy web for lathes.")
-
-	TEST_ASSERT_EQUAL(length(web.research_logs), logs + 1, "The purchase is logged once.")
-
-	TEST_ASSERT_EQUAL(shadow.effect_counters["recovered"], recovered + 1, "The purchase is counted as recovered from the outbox.")
-
-	TEST_ASSERT(!shadow.unanswered[key], "The recovered purchase is no longer waiting.")
-
-	if(science)
-
-		TEST_ASSERT_EQUAL(science.account_balance - money, bounty, "The lost answer still pays one bounty.")
-
-	var/list/outbox_after = wait_reported(shadow)
-
-	TEST_ASSERT(outbox_after, "The settlement must reach the ledger: [json_encode(host_effects())] [shadow.state()]")
-
-	TEST_ASSERT_EQUAL(settled_total(outbox_after), settled_total(outbox_before) + 1, "The ledger records one settlement.")
-
-
-
-	// The Host delivers the same effect again (its settlement was lost with a reply or a Host process):
-
-	// nothing is applied again, and the settlement is reported again.
-
-	money = science?.account_balance
-
-	var/reported_again = shadow.effect_counters["reported_again"]
-
-	shadow.effects_answered(list(), list("ok" = TRUE, "result" = list("settled" = 0, "pending" = 1, "effects" = list(list(
-
-		"id" = effect_id, "kind" = "researched", "storage" = treasury, "op" = key, "node" = lost_node, "price" = "1", "revision" = "1")))))
-
-	TEST_ASSERT_EQUAL(length(web.research_logs), logs + 1, "A delivered-again effect is not logged again.")
-
-	TEST_ASSERT_EQUAL(shadow.effect_counters["reported_again"], reported_again + 1, "Its settlement is reported again.")
-
-	if(science)
-
-		TEST_ASSERT_EQUAL(science.account_balance, money, "A delivered-again effect pays nothing.")
-
-	outbox_after = wait_reported(shadow)
-
-	TEST_ASSERT(outbox_after, "The repeated report must be accepted: [json_encode(host_effects())] [shadow.state()]")
-
-	TEST_ASSERT_EQUAL(settled_total(outbox_after), settled_total(outbox_before) + 1, "A repeated report records nothing more.")
-
-
-
-	// The answer arrives: the purchase is settled by it, and the outbox adds nothing afterwards.
-
-	var/answered_node = pick_node(shadow, web, 1, 12000, lost_node)
-
-	TEST_ASSERT(answered_node, "The station web needs a second affordable node.")
-
-	money = science?.account_balance
-
-	recovered = shadow.effect_counters["recovered"]
-
-	TEST_ASSERT(console.research_node(answered_node, null), "The console must send the second purchase.")
-
-	TEST_ASSERT(wait_answer(shadow, binding), "The server must answer the second purchase.")
-
-	TEST_ASSERT(web.researched_nodes[answered_node], "The answered purchase reaches the legacy web: [shadow.state()] [json_encode(shadow.notes)]")
-
-	outbox_after = wait_reported(shadow)
-
-	TEST_ASSERT(outbox_after, "The second settlement must reach the ledger: [json_encode(host_effects())] [shadow.state()]")
-
-	sleep(6 SECONDS) // One more outbox round: it must find nothing to apply.
-
-	TEST_ASSERT_EQUAL(settled_total(host_effects()), settled_total(outbox_before) + 2, "Two purchases, two settlements.")
-
-	TEST_ASSERT_EQUAL(length(web.research_logs), logs + 2, "Each purchase is logged once.")
-
-	TEST_ASSERT_EQUAL(shadow.effect_counters["recovered"], recovered, "An answered purchase is not recovered from the outbox.")
-
-	if(science)
-
-		TEST_ASSERT_EQUAL(science.account_balance - money, bounty, "The answered purchase pays one bounty.")
-
-	var/list/totals = host_storages()["totals"]
-
-	TEST_ASSERT(totals?["balanced"], "The Host ledger must stay balanced: [json_encode(totals)]")
-
-	TEST_ASSERT_EQUAL(shadow.counters["rejected"] + shadow.counters["dropped"], 0, "Every ledger event must be accepted: [json_encode(shadow.notes)]")
-
-	log_world("netDM research outbox: [shadow.state()] host=[json_encode(host_effects())]")
-
-
+	TEST_ASSERT(console.research_node(node_id, null), "The console must queue the purchase.")
+	TEST_ASSERT(!web.researched_nodes[node_id], "The console must wait for delivery to the server.")
+	TEST_ASSERT(wait_for_purchase(web, node_id), "The server must unlock the node in the live techweb.")
+	TEST_ASSERT_EQUAL(length(web.research_logs), logs + 1, "The server logs one purchase.")
+
+/datum/unit_test/netdm_observe/research_p6
+	parent_type = /datum/unit_test/netdm_observe/research_authoritative
+
+/datum/unit_test/netdm_observe/research_p6/Run()
+	if(world.GetConfig("env", "NETDM_IPC_MODE") != "v1")
+		return
+	TEST_ASSERT(wait_until_live(), "Observe must publish the map.")
+	var/datum/techweb/web = SSresearch.science_tech
+	var/obj/machinery/computer/rdconsole/console = placed_console(web)
+	TEST_ASSERT(console, "The runtime station needs an R&D console on the station web.")
+
+	var/obj/machinery/rnd/server/second
+	for(var/turf/open/floor/spot in orange(4, console))
+		if(spot.is_blocked_turf(TRUE) || (locate(/obj/machinery/rnd/server) in spot))
+			continue
+		second = allocate(/obj/machinery/rnd/server, spot)
+		break
+	TEST_ASSERT(second?.stored_research == web, "A second server joins the same station techweb.")
+	var/before = web.research_points[TECHWEB_POINT_TYPE_GENERIC] || 0
+	web.add_point_list(list(TECHWEB_POINT_TYPE_GENERIC = 5000), FALSE)
+	TEST_ASSERT(second.stored_research.research_points[TECHWEB_POINT_TYPE_GENERIC] >= before + 5000, "Both servers expose one balance.")
+	TEST_ASSERT(wait_for_view(console, before + 5000), "The console sees the new balance through the network.")
+
+/datum/unit_test/netdm_observe/research_authoritative/outbox/Run()
+	if(world.GetConfig("env", "NETDM_IPC_MODE") != "v1")
+		return
+	TEST_ASSERT(wait_until_live(), "Observe must publish the map.")
+	var/datum/techweb/web = SSresearch.science_tech
+	var/obj/machinery/computer/rdconsole/console = placed_console(web)
+	TEST_ASSERT(console, "The runtime station needs an R&D console on the station web.")
+
+	web.add_point_list(list(TECHWEB_POINT_TYPE_GENERIC = 30000), FALSE)
+	TEST_ASSERT(wait_for_view(console, web.research_points[TECHWEB_POINT_TYPE_GENERIC]), "The console must receive a server snapshot.")
+	var/node_id = pick_purchase(web)
+	TEST_ASSERT(node_id, "The station web needs an affordable node.")
+	var/logs = length(web.research_logs)
+	TEST_ASSERT(console.research_node(node_id, null), "The console must queue the purchase.")
+	console.research_node(node_id, null)
+	TEST_ASSERT(wait_for_purchase(web, node_id), "The delivery must apply at the server.")
+	console.research_node(node_id, null)
+	sleep(2 SECONDS)
+	TEST_ASSERT_EQUAL(length(web.research_logs), logs + 1, "Repeated requests must not create another purchase.")
 
 /// P4 on a real station map: the map's own gas sensors and atmos consoles run the Shadow pilot.
 
@@ -2447,7 +1515,7 @@
 
 /datum/unit_test/netdm_observe/area_map/messenger_authoritative/Destroy()
 
-	var/datum/netdm_messenger_shadow/shadow = SSnetdm_observe.messenger
+	var/datum/netrun_messenger/shadow = SSnetdm_observe.integration(/datum/netrun_messenger)
 
 	if(shadow)
 
@@ -2509,7 +1577,7 @@
 
 
 
-/datum/unit_test/netdm_observe/area_map/messenger_authoritative/proc/wait_counter(datum/netdm_messenger_shadow/shadow, list/counters, name, above, timeout = 20 SECONDS)
+/datum/unit_test/netdm_observe/area_map/messenger_authoritative/proc/wait_counter(datum/netrun_messenger/shadow, list/counters, name, above, timeout = 20 SECONDS)
 
 	var/deadline = world.time + timeout
 
@@ -2529,7 +1597,7 @@
 
 	TEST_ASSERT(wait_until_live(), "Observe must publish the map ([SSnetdm_observe.observe_state()]).")
 
-	var/datum/netdm_messenger_shadow/shadow = SSnetdm_observe.messenger
+	var/datum/netrun_messenger/shadow = SSnetdm_observe.integration(/datum/netrun_messenger)
 
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 
@@ -2733,7 +1801,7 @@
 
 	var/obj/machinery/telecomms/message_server/backup = allocate(/obj/machinery/telecomms/message_server, turfs[3])
 
-	shadow.add_server(backup)
+	shadow.add_server(backup, backup.GetComponent(/datum/component/netdm_node))
 
 	var/backup_instance = shadow.server_instances[WEAKREF(backup)]
 
@@ -2784,158 +1852,6 @@
 /// once by subspace. Nothing is broadcast before the uplink arrives; a repeat is a duplicate, an uplink
 
 /// after the legacy backup is late, a speaker out of the network is lost, an unknown context expired.
-
-/datum/unit_test/netdm_observe/area_map/radio_uplink
-
-
-
-/datum/unit_test/netdm_observe/area_map/radio_uplink/Destroy()
-
-	return ..()
-
-
-
-/datum/unit_test/netdm_observe/area_map/radio_uplink/proc/speak(obj/item/radio/radio, text)
-
-	var/obj/item/paper/someone = allocate(/obj/item/paper, run_loc_floor_bottom_left)
-
-	var/atom/movable/virtualspeaker/voice = new(null, someone, radio)
-
-	var/datum/signal/subspace/vocal/signal = new(radio, FREQ_COMMON, voice, /datum/language/common, text, list())
-
-	signal.send_to_receivers()
-
-	return signal
-
-
-
-/datum/unit_test/netdm_observe/area_map/radio_uplink/proc/wait_counter(list/counters, name, above, timeout = 20 SECONDS)
-
-	var/deadline = world.time + timeout
-
-	while(world.time < deadline && counters[name] <= above)
-
-		sleep(2)
-
-	return counters[name] > above
-
-
-
-/datum/unit_test/netdm_observe/area_map/radio_uplink/Run()
-
-	if(world.GetConfig("env", "NETDM_IPC_MODE") != "v1")
-
-		return
-
-	TEST_ASSERT(wait_until_live(), "Observe must publish the map ([SSnetdm_observe.observe_state()]).")
-
-	var/datum/netdm_radio_shadow/shadow = SSnetdm_observe.radio
-
-	TEST_ASSERT(shadow, "Observe must run the radio pilot.")
-
-	var/list/turfs = list(run_loc_floor_bottom_left)
-
-	for(var/i in 1 to 3)
-
-		turfs += get_step(turfs[length(turfs)], EAST)
-
-	var/area/served = test_zone(/area/netdm_test/first)
-
-	for(var/turf/tile as anything in turfs)
-
-		assign_area(tile, served)
-
-	var/obj/machinery/power/apc/apc = allocate(/obj/machinery/power/apc, turfs[1])
-
-	TEST_ASSERT(wait_for_fact(WEAKREF(apc), turfs[1]), "Expected the zone APC to be published.")
-
-	var/obj/machinery/telecomms/allinone/mainframe = allocate(/obj/machinery/telecomms/allinone, turfs[2])
-
-	var/obj/item/radio/speaker = allocate(/obj/item/radio, turfs[3])
-
-	var/obj/item/radio/away = allocate(/obj/item/radio, turfs[4])
-
-	var/turf/corner = isolated_turf()
-
-	TEST_ASSERT(corner, "The station level needs a corner without an APC nearby.")
-
-	away.forceMove(corner)
-
-	var/instance = shadow.rx_instances[WEAKREF(mainframe)]
-
-	TEST_ASSERT(instance, "The mainframe takes uplinks: [shadow.state()]")
-
-	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
-
-	var/datum/component/netdm_node/mainframe_node = mainframe.GetComponent(/datum/component/netdm_node)
-
-	var/deadline = world.time + 60 SECONDS
-
-	while(world.time < deadline && !(lane.ready(mainframe_node, instance) && shadow.node_id(speaker) && shadow.node_id(away)))
-
-		sleep(2)
-
-	TEST_ASSERT(lane.ready(mainframe_node, instance), "The mainframe must register: [lane.state()]")
-
-	sleep(2 SECONDS) // The corner radio's move reaches the Host.
-
-	var/list/counters = shadow.uplink_counters
-
-
-
-	var/heard = counters["heard"]
-
-	var/datum/signal/subspace/vocal/signal = speak(speaker, "netDM uplink: hello")
-
-	TEST_ASSERT(!signal.data["done"], "Nothing is broadcast before the uplink arrives over the network.")
-
-	TEST_ASSERT(wait_counter(counters, "heard", heard), "The mainframe must broadcast it: [shadow.state()]")
-
-	TEST_ASSERT(signal.data["done"] && counters["relayed"] >= 1 && shadow.uplink_percentile_ms(0.5) > 0, "Relayed with a latency: [shadow.state()]")
-
-
-
-	var/list/again = shadow.received_uplink(mainframe, list("payload" = list("id" = signal.data["netdm_radio"], "frequency" = FREQ_COMMON),
-
-		"instance" = instance))
-
-	TEST_ASSERT(islist(again) && again["result"]["state"] == "duplicate", "A repeated uplink is a duplicate.")
-
-
-
-	// The legacy backup went first: the uplink that arrives later is not relayed again.
-
-	var/late = counters["late"]
-
-	var/datum/signal/subspace/vocal/backed_up = speak(speaker, "netDM uplink: too late")
-
-	backed_up.transmission_method = TRANSMISSION_RADIO
-
-	TEST_ASSERT(wait_counter(counters, "late", late), "An uplink after the backup is late: [shadow.state()]")
-
-	TEST_ASSERT(!backed_up.data["done"], "A late uplink is never broadcast.")
-
-
-
-	var/lost = counters["lost"]
-
-	var/datum/signal/subspace/vocal/unheard = speak(away, "netDM uplink: nobody hears")
-
-	TEST_ASSERT(wait_counter(counters, "lost", lost, 15 SECONDS), "A speaker out of the network is lost: [shadow.state()]")
-
-	TEST_ASSERT(!unheard.data["done"], "Speech that never reached a receiver is never broadcast.")
-
-
-
-	var/list/expired = shadow.received_uplink(mainframe, list("payload" = list("id" = "r-none", "frequency" = FREQ_COMMON), "instance" = instance))
-
-	TEST_ASSERT(islist(expired) && expired["result"]["state"] == "expired", "An unknown context has expired.")
-
-	log_world("netDM radio uplink: [shadow.state()]")
-
-
-
-
 
 /**
 
@@ -3747,7 +2663,7 @@
 
 
 
-	var/list/blast_plan = blast_control.netdm_plan_doors(TRUE)
+	var/list/blast_plan = blast_control.netdm_plan_doors()
 
 	TEST_ASSERT_EQUAL(length(blast_plan), 2, "A blast-door controller selects only its own doors.")
 
@@ -3757,7 +2673,7 @@
 
 	blast_control.sync_doors = FALSE
 
-	blast_plan = blast_control.netdm_plan_doors(TRUE)
+	blast_plan = blast_control.netdm_plan_doors()
 
 	TEST_ASSERT_EQUAL(blast_plan[blast_open]["state"], "closed", "An independent door toggles its own state.")
 
@@ -3767,7 +2683,7 @@
 
 	airlock_closed.aiDisabledIdScanner = TRUE
 
-	var/list/airlock_plan = airlock_control.netdm_plan_doors(TRUE)
+	var/list/airlock_plan = airlock_control.netdm_plan_doors()
 
 	TEST_ASSERT_EQUAL(length(airlock_plan), 2, "An airlock controller selects only airlocks on its channel.")
 
@@ -3779,7 +2695,7 @@
 
 	airlock_control.specialfunctions = 0
 
-	TEST_ASSERT_NULL(airlock_control.netdm_plan_doors(TRUE), "A controller without functions cannot construct a press.")
+	TEST_ASSERT_NULL(airlock_control.netdm_plan_doors(), "A controller without functions cannot construct a press.")
 
 
 
@@ -3795,7 +2711,7 @@
 
 
 
-	var/datum/netdm_door_shadow/transport = SSnetdm_observe?.doors
+	var/datum/netrun_door_service/transport = SSnetdm_observe?.integration(/datum/netrun_door_service)
 
 	if(!transport)
 
@@ -3817,7 +2733,7 @@
 
 /datum/unit_test/netdm_door_attachment/Run()
 
-	var/datum/netdm_door_shadow/transport = allocate(/datum/netdm_door_shadow)
+	var/datum/netrun_door_service/transport = allocate(/datum/netrun_door_service)
 
 	var/obj/machinery/button/button = allocate(/obj/machinery/button)
 
@@ -3871,9 +2787,9 @@
 	var/datum/netdm_service_endpoint/second_endpoint = lane.endpoint_for(second)
 	first_endpoint.attached_node = "1"
 	second_endpoint.attached_node = "2"
-	var/list/first_entry = lane.invoke_effect(first, "door.a", "set_state", "first-a", list("state" = "open"))
-	var/list/second_entry = lane.invoke_effect(second, "door.a", "set_state", "second-a", list("state" = "closed"))
-	var/list/next_entry = lane.invoke_effect(first, "door.b", "set_state", "first-b", list("state" = "open"))
+	var/list/first_entry = lane.request(first, "door.a", "set_state", "first-a", list("state" = "open"), effect = TRUE)
+	var/list/second_entry = lane.request(second, "door.a", "set_state", "second-a", list("state" = "closed"), effect = TRUE)
+	var/list/next_entry = lane.request(first, "door.b", "set_state", "first-b", list("state" = "open"), effect = TRUE)
 	TEST_ASSERT_EQUAL(first_entry["intent"], 1, "The first endpoint starts its own sequence.")
 	TEST_ASSERT_EQUAL(second_entry["intent"], 1, "Another endpoint does not consume that sequence.")
 	TEST_ASSERT_EQUAL(next_entry["intent"], 2, "Both targets share the sender's sequence.")
@@ -3881,7 +2797,7 @@
 	lane.reset_session()
 	TEST_ASSERT(!length(lane.invokes), "A new stream drops queued entries from the previous stream.")
 	first_endpoint.attached_node = "1"
-	var/list/new_entry = lane.invoke_effect(first, "door.a", "set_state", "first-new", list("state" = "open"))
+	var/list/new_entry = lane.request(first, "door.a", "set_state", "first-new", list("state" = "open"), effect = TRUE)
 	TEST_ASSERT_EQUAL(new_entry["intent"], 1, "The sender starts a new sequence in the new stream.")
 
 	var/datum/netdm_bridge/v1/staged/lane_test/effect_bridge = allocate(/datum/netdm_bridge/v1/staged/lane_test)
@@ -3894,8 +2810,8 @@
 
 	// A bridge refusal returns the same queued record with its intent and payload; the next intent
 	// leaves only after the head is admitted.
-	var/list/retry_entry = lane.invoke_effect(first, "door.retry", "set_state", "retry-key", list("state" = "open"))
-	var/list/next_effect = lane.invoke_effect(first, "door.next", "set_state", "next-key", list("state" = "closed"))
+	var/list/retry_entry = lane.request(first, "door.retry", "set_state", "retry-key", list("state" = "open"), effect = TRUE)
+	var/list/next_effect = lane.request(first, "door.next", "set_state", "next-key", list("state" = "closed"), effect = TRUE)
 	TEST_ASSERT_EQUAL(retry_entry["intent"], 1, "A fresh generation starts its sequence from one.")
 	TEST_ASSERT_EQUAL(next_effect["intent"], 2, "The next intent follows the retrying head.")
 	effect_bridge.block_effect = TRUE
@@ -3926,7 +2842,7 @@
 	var/obj/machinery/power/apc/apc = allocate(/obj/machinery/power/apc, entry)
 	TEST_ASSERT(wait_for_fact(WEAKREF(apc), entry), "The fixture must have a published wired segment.")
 
-	var/datum/netdm_door_shadow/shadow = SSnetdm_observe.doors
+	var/datum/netrun_door_service/shadow = SSnetdm_observe.integration(/datum/netrun_door_service)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 	var/channel = "netdm-door-[REF(src)]"
 	var/obj/machinery/button/door/button = allocate(/obj/machinery/button/door, entry)
@@ -3958,7 +2874,7 @@
 	var/receipts_before = shadow.counters["receipts"]
 	var/obj/item/assembly/control/control = button.device
 	control.activate()
-	TEST_ASSERT(length(shadow.presses), "Mirroring must create a press.")
+	TEST_ASSERT(length(shadow.presses), "Submitting the command must create a press.")
 	var/press = shadow.presses[length(shadow.presses)]
 	var/list/record = shadow.presses[press]
 	TEST_ASSERT(record["button"] == WEAKREF(button), "The controller must record the fixture button.")
@@ -4105,11 +3021,9 @@
 
 
 
-	var/datum/netdm_command_handler/netrun_airlock/door_handler = new
-
 	door.density = TRUE
 
-	TEST_ASSERT_EQUAL(door_handler.execute(door, list("payload" = list("state" = "open"))), "access_denied",
+	TEST_ASSERT_EQUAL(door.netdm_control_airlock(list("payload" = list("state" = "open"))), "access_denied",
 
 		"An ordinary service command with no trusted actor cannot move an airlock.")
 
@@ -4132,8 +3046,6 @@
 	TEST_ASSERT_EQUAL(length(lane.pending_acks), 0, "A matching duplicate confirms the Host already accepted the outcome.")
 
 	qdel(lane)
-
-	qdel(door_handler)
 
 	qdel(handler)
 
@@ -4185,7 +3097,7 @@
 
 		return
 
-	var/datum/netdm_door_shadow/shadow = SSnetdm_observe.doors
+	var/datum/netrun_door_service/shadow = SSnetdm_observe.integration(/datum/netrun_door_service)
 
 	TEST_ASSERT(shadow, "Observe must run the door pilot.")
 
@@ -4358,7 +3270,7 @@
 
 		reasons=[json_encode(reason_deltas)] p50=[p50]ms p95=[p95]ms cold_p50=[cold_p50]ms cold_p95=[cold_p95]ms [shadow.state()]")
 
-	TEST_ASSERT_EQUAL(delta["mirrored"], 2 * length(chosen), "Every press is mirrored: [json_encode(report)]")
+	TEST_ASSERT_EQUAL(delta["submitted"], 2 * length(chosen), "Every press is submitted: [json_encode(report)]")
 
 	TEST_ASSERT_EQUAL(delta["compared"], 2 * total, "Every door of every press is compared: [json_encode(report)]")
 
@@ -4390,7 +3302,7 @@
 
 /datum/unit_test/netdm_observe/area_map/network_cameras/Run()
 
-	if(world.GetConfig("env", "NETDM_CAMERA_MODE") != "authoritative")
+	if(world.GetConfig("env", "NETDM_IPC_MODE") != "v1")
 
 		return
 
@@ -4616,7 +3528,7 @@
 
 	TEST_ASSERT(wait_until_live(), "Observe must publish the initial map ([SSnetdm_observe.observe_state()]).")
 
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
 
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 
@@ -5104,11 +4016,13 @@
 
 	// NetEntity: the rule moves to the APC's shell, while the implant's media still names it.
 
-	var/datum/netdm_service_endpoint/apc_endpoint = SSnetdm_observe.services.endpoint_for(near)
+	var/datum/component/netdm_node/apc_node = near.GetComponent(/datum/component/netdm_node)
+
+	var/apc_shell = SSnetdm_observe.integration(/datum/netdm_diagnostics).offer_shell(apc_node)
 
 	var/list/moved_entry = null
 
-	if(apc_endpoint && reinstalled.migrate_program(kept_id, "netshell.[apc_endpoint.id]"))
+	if(apc_shell && reinstalled.migrate_program(kept_id, apc_shell))
 
 		moved_entry = reinstalled.entries[length(reinstalled.entries)]
 
@@ -5346,7 +4260,7 @@
 
 	door.welded = FALSE
 
-	var/instance = SSnetdm_observe.doors.add_door(door)
+	var/instance = SSnetdm_observe.integration(/datum/netrun_door_service).add_door(door)
 
 	var/datum/component/netdm_node/node = door.GetComponent(/datum/component/netdm_node)
 
@@ -5390,13 +4304,9 @@
 
 	var/list/action = list("instance" = instance, "command" = "open")
 
-	var/datum/netdm_command_handler/airlock_panel/handler = new
-
-	TEST_ASSERT_EQUAL(handler.execute(door, list("payload" = list("action" = "open", "ticket" = "invented"))), "access_denied",
+	TEST_ASSERT_EQUAL(door.netdm_control_panel(list("payload" = list("action" = "open", "ticket" = "invented"))), "access_denied",
 
 		"A direct wire call cannot invent a panel ticket.")
-
-	qdel(handler)
 
 	TEST_ASSERT(space.dispatch_ui_action("device_action", action, null, GLOB.always_state), "An unauthorized attempt returns an explicit refusal.")
 
@@ -5437,10 +4347,6 @@
 	http_base = world.GetConfig("env", "NETDM_TEST_HTTP")
 
 	TEST_ASSERT(wait_until_live(), "Observe must publish the station map.")
-
-	var/flagged = world.GetConfig("env", "NETDM_NET_IMMERSION") == "1"
-
-	TEST_ASSERT_EQUAL(netdm_immersion_enabled(), flagged, "The dive layer is off unless the round starts it.")
 
 	TEST_ASSERT_EQUAL(immersion_reason_text("implant_lost"), "имплант извлечён или уничтожен", "A lost implant is named.")
 
@@ -5512,7 +4418,6 @@
 
 	TEST_ASSERT(wait_until_live(), "Observe must publish the station map.")
 
-	TEST_ASSERT(netdm_immersion_enabled(), "The test round enables the dive layer.")
 
 	var/obj/machinery/power/apc/station_apc
 
@@ -5804,7 +4709,7 @@
 
 		return null
 
-	if(block_effect && fields["op"] == "invoke_effect")
+	if(block_effect && fields["op"] == "invoke" && fields["intent"])
 
 		refused_effect_json = json_encode(fields)
 
@@ -5812,7 +4717,7 @@
 
 	requests += fields["op"]
 
-	if(fields["op"] == "invoke_effect")
+	if(fields["op"] == "invoke" && fields["intent"])
 
 		effect_fields += list(fields.Copy())
 
@@ -5870,7 +4775,7 @@
 
 	bridge.block_publish = FALSE
 
-	TEST_ASSERT(lane.invoke(node, "camera.test", "acquire", "sample", list("request" = "sample")), "The command should queue.")
+	TEST_ASSERT(lane.request(node, "camera.test", "acquire", "sample", list("request" = "sample")), "The command should queue.")
 
 	TEST_ASSERT(lane.query_command(node, "1", null), "The status query should queue.")
 
@@ -5974,7 +4879,7 @@
 
 	TEST_ASSERT(wait_for_fact(WEAKREF(apc), location), "The console's APC must be published.")
 
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
 
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 
@@ -6142,11 +5047,13 @@
 
 	TEST_ASSERT(wait_for_links(left.z, entry_node, 1, TRUE), "The entity has a real wired route.")
 
-	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.diagnostics
+	var/datum/netdm_diagnostics/diagnostics = SSnetdm_observe.integration(/datum/netdm_diagnostics)
 
 	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
 
-	var/dest = diagnostics.offer_shell(target_apc)
+	var/datum/component/netdm_node/destination_node = target_apc.GetComponent(/datum/component/netdm_node)
+
+	var/dest = diagnostics.offer_shell(destination_node)
 
 	TEST_ASSERT(dest, "The destination publishes its normal shell.")
 
@@ -6168,7 +5075,9 @@
 
 	var/datum/netdm_service_endpoint/owned_endpoint = lane.by_node[entry]
 
-	TEST_ASSERT(owned_endpoint && owned_endpoint != lane.by_node[entry_apc] && lane.node_id(entry) == entry_node, \
+	var/datum/component/netdm_node/source_node = entry_apc.GetComponent(/datum/component/netdm_node)
+
+	TEST_ASSERT(source_node && !lane.by_node[entry_apc] && owned_endpoint && owned_endpoint != lane.by_node[source_node] && lane.node_id(entry) == entry_node, \
 
 		"The entity has a separate Host endpoint on the published wire node.")
 
@@ -6196,11 +5105,11 @@
 
 	deadline = world.time + 20 SECONDS
 
-	while(world.time < deadline && !lane.ready(target_apc, dest))
+	while(world.time < deadline && !lane.ready(destination_node, dest))
 
 		sleep(2)
 
-	TEST_ASSERT(lane.ready(target_apc, dest) && space.dispatch_ui_action("scan", list("radius" = 2), controller, GLOB.always_state), "The entity scans for the destination.")
+	TEST_ASSERT(lane.ready(destination_node, dest) && space.dispatch_ui_action("scan", list("radius" = 2), controller, GLOB.always_state), "The entity scans for the destination.")
 
 	deadline = world.time + 25 SECONDS
 
@@ -6280,13 +5189,13 @@
 
 	TEST_ASSERT(length(netrun_host_name("")) <= 68, "an empty instance still produces a bounded name")
 
-	TEST_ASSERT_EQUAL(netrun_host_class("research.server"), "Server", "a research server is a server")
-
-	TEST_ASSERT_EQUAL(netrun_host_class("machine.door"), "Terminal", "a door is a terminal")
-
-	TEST_ASSERT_EQUAL(netrun_host_class("atmos.telemetry"), "Terminal", "a sensor is a terminal")
-
-	TEST_ASSERT_EQUAL(netrun_host_class("network.shell"), "Terminal", "unknown services still get a shape")
+	var/obj/machinery/rnd/server/server = allocate(/obj/machinery/rnd/server, run_loc_floor_bottom_left)
+	var/datum/component/netdm_node/server_node = server.GetComponent(/datum/component/netdm_node)
+	var/list/profile = netrun_device_profile(server_node)
+	TEST_ASSERT_EQUAL(profile["class"], "Server", "the R&D server declares its own host class")
+	TEST_ASSERT_EQUAL(profile["endpointType"], "machine.rd.server", "all its services share the physical server endpoint")
+	var/list/default_profile = netrun_device_profile(null)
+	TEST_ASSERT_EQUAL(default_profile["class"], "Terminal", "an unprofiled device gets the default class")
 
 
 

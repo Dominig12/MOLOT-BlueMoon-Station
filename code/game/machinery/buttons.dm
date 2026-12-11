@@ -50,8 +50,20 @@
 
 	setup_device()
 	if(mapload && . != INITIALIZE_HINT_QDEL)
-		SSnetdm_observe?.doors?.queue_mapped_button(src)
+		SSnetdm_observe?.integration(/datum/netrun_door_service)?.queue_mapped_button(src)
 
+/obj/machinery/button/InitNetNode(requested = FALSE)
+	var/obj/item/assembly/control/controller = device
+	if(!requested && (!istype(controller) || !controller.netdm_mapped_channel() || !netdm_door_button_eligible()))
+		return FALSE
+	var/existing_node = GetComponent(/datum/component/netdm_node)
+	var/datum/component/netdm_node/node = ..("machine.button")
+	var/datum/netrun_door_service/doors = SSnetdm_observe.integration(/datum/netrun_door_service)
+	if(node && !existing_node)
+		node.receive_results("machine.door", list("set_state" = PROC_REF(netdm_receive_door_state)))
+		if(doors)
+			doors.counters["buttons"]++
+	return node
 
 /obj/machinery/button/update_icon()
 	. = ..()

@@ -56,6 +56,9 @@ GLOBAL_VAR_INIT(nt_fax_department, pick("NT HR Department", "NT Legal Department
 	var/radio_key = /obj/item/encryptionkey/ai
 	var/radio_channel = RADIO_CHANNEL_SECURITY //Security channel
 
+/obj/machinery/fax/InitNetNode()
+	return netdm_enable_message_sender(..("machine.fax"))
+
 /obj/machinery/fax/Initialize(mapload)
 	. = ..()
 	if (!fax_id)
@@ -555,9 +558,7 @@ GLOBAL_VAR_INIT(nt_fax_department, pick("NT HR Department", "NT Legal Department
 	signal.data["done"] = FALSE
 	signal.data["reject"] = FALSE
 	signal.send_to_receivers()
-	if(!signal.data["done"])
-		signal.broadcast()
-		signal.mark_done()
+	return !!signal.data["done"]
 
 /**
  * Procedure for animating an object entering or leaving the fax machine.

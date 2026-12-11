@@ -243,8 +243,6 @@
   gap: 0.65rem;
   min-height: 0;
 
-  &[data-active-tab='terminal'] { --netdm-dock-width: clamp(320px, 46vw, 485px); }
-
   &.Stack--horizontal > .Stack__item { margin-left: 0; }
 
   @media (max-width: 640px) {
@@ -253,6 +251,7 @@
   }
 
   &__map {
+    position: relative;
     min-height: 0;
     border: 1px solid var(--netdm-edge);
     border-radius: 8px;
@@ -755,16 +754,459 @@
   }
 }
 
-/* Network-presence service explorer: shared Host schema controls in a compact sidebar. */
 .NetdmSpaceContext {
-  .NetdmServiceExplorer__actionsSection { margin-top: 8px; }
-  .NetdmServiceExplorer__actionsExplorer { margin-top: 8px; padding: 10px; background: #182c37; border: 1px solid #355462; border-radius: 6px; }
-  .NetdmServiceExplorer__sectionLabel { font-size: 10px; font-weight: bold; color: #91c4cf; }
-  .NetdmServiceExplorer__minor { margin: 7px 0; font-size: 11px; color: #a0bac4; }
-  .NetdmServiceExplorer__actionChoices { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-  .NetdmServiceExplorer__actionForm { margin-top: 10px; padding-top: 8px; border-top: 1px solid #405e6a; }
-  .NetdmServiceExplorer__formField { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 9px 0; }
-  .NetdmServiceExplorer__formLabel { font-size: 12px; font-weight: 600; }
-  .NetdmServiceExplorer__fieldHint { color: #b1c6cd; font-size: 11px; line-height: 1.35; }
-  .NetdmServiceExplorer__actionResult { margin-top: 9px; padding: 9px; border-left: 3px solid #70b1aa; background: #27404a; }
+  &__hostHeader {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 5px 10px;
+    margin-bottom: 8px;
+
+    h3 {
+      min-width: 0;
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.25;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  &__hostStatus {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #e7b379;
+    font-size: 11px;
+
+    &[data-available='true'] { color: var(--netdm-accent); }
+  }
+
+  &__services {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--netdm-edge);
+  }
+
+  &__serviceName {
+    color: var(--netdm-muted);
+    font-size: 12px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .NetdmServiceExplorer {
+    &__actionsSection { margin: 8px 0 0; }
+
+    &__toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+
+      > .Button { margin: 0; }
+    }
+
+    &__actionsExplorer {
+      margin: 8px 0 0;
+      padding: 9px;
+      background: var(--netdm-recess);
+      border: 1px solid var(--netdm-edge);
+      border-radius: 6px;
+
+      .NoticeBox > .Button { margin: 5px 0 0; }
+    }
+
+    &__sectionLabel {
+      color: var(--netdm-text);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: normal;
+    }
+
+    &__formField { margin: 8px 0; padding: 0; background: transparent; }
+
+    &__receipt { margin-top: 10px; }
+
+    &__actionResult {
+      display: grid;
+      gap: 4px;
+      margin-top: 6px;
+      padding: 8px;
+      border-left: 2px solid var(--netdm-accent);
+      background: var(--netdm-surface);
+      overflow-wrap: anywhere;
+
+      &[data-state='queued'], &[data-state='unknown'] { border-color: #e7b379; }
+      &[data-state='rejected'], &[data-state='not_delivered'] { border-color: #e89191; }
+      > .Button { justify-self: start; margin: 0; }
+    }
+  }
+}
+
+.NetdmWorkspaceShell--tools {
+  --netdm-recess: #0b111c;
+  --netdm-surface: #111b29;
+  --netdm-raised: #172435;
+  --netdm-hover: #22354c;
+  --netdm-edge: #2b3d51;
+  --netdm-edge-strong: #3d526b;
+  --netdm-text: #e9f0fa;
+  --netdm-muted: #9bafc5;
+  --netdm-accent: #68d8f4;
+  --netdm-accent-surface: #293f59;
+  --netdm-accent-edge: #476b89;
+  background: var(--netdm-recess);
+  font-family: system-ui, sans-serif;
+}
+
+.NetdmToolbar__brand {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+
+  > span { color: var(--netdm-accent); font: 700 16px Consolas, monospace; }
+}
+
+.NetdmUnifiedGrid[data-active-tab='terminal'] {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+
+  > .NetdmUnifiedGrid__map {
+    position: absolute;
+    inset: 0;
+    width: calc(100% - var(--netdm-dock-width) - 0.65rem);
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  @media (max-width: 640px) {
+    > .NetdmUnifiedGrid__map { width: 100%; height: 43%; }
+  }
+}
+
+.NetdmDock__tabLabel { display: none; }
+
+.NetdmDock[data-tab='terminal'] {
+  grid-template-columns: 128px minmax(0, 1fr);
+
+  .NetdmDock__rail {
+    grid-area: 1 / 1;
+    align-items: stretch;
+    padding: 8px;
+    background: var(--netdm-surface);
+    border-right: 1px solid var(--netdm-edge);
+    border-left: 0;
+  }
+
+  .NetdmDock__tab {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 0 8px;
+    font-size: 13px;
+
+    &[aria-selected='true']::before { display: none; }
+    > .Icon { flex: 0 0 1.15em; text-align: center; }
+  }
+
+  .NetdmDock__tabLabel { display: block; min-width: 0; overflow-wrap: anywhere; }
+  .NetdmDock__panel { grid-area: 1 / 2; }
+  .NetdmDock__body--terminal { padding: 0; background: var(--netdm-recess); }
+
+  @media (max-width: 760px) {
+    grid-template-columns: 46px minmax(0, 1fr);
+    .NetdmDock__rail { padding: 6px 4px; }
+    .NetdmDock__tab { justify-content: center; padding: 0; }
+    .NetdmDock__tabLabel { display: none; }
+  }
+}
+
+.NetdmWorkspace__presence {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 10px;
+  box-sizing: border-box;
+}
+
+.NetdmTools {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+  min-height: 0;
+  min-width: 0;
+  padding: 10px;
+  box-sizing: border-box;
+
+  &__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 5px 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--netdm-edge);
+
+    .NetdmDock .NetdmWorkspace & .NetdmTerminalWorkspace__tabs { padding: 0; border: 0; }
+  }
+
+  &__connection {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: #f3bc73;
+    font-size: 11px;
+
+    &::before {
+      content: '';
+      width: 8px;
+      height: 8px;
+      background: url('../../assets/netrun-tools/read-only.svg') center no-repeat;
+    }
+
+    &[data-connected='true'] {
+      color: #65dbb1;
+      &::before { background-image: url('../../assets/netrun-tools/connected.svg'); }
+    }
+
+    &[data-source='presence'] {
+      color: #c2aaff;
+      &::before { background-image: url('../../assets/netrun-tools/remote.svg'); }
+    }
+  }
+
+  &__notice { color: var(--netdm-muted); font-size: 12px; }
+
+  &__layout {
+    display: grid;
+    grid-template-columns: minmax(120px, 0.75fr) minmax(0, 2.8fr) minmax(172px, 1.1fr);
+    gap: 10px;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+  }
+
+  &__layout--terminal { grid-template-columns: minmax(0, 1fr) minmax(155px, 0.32fr); }
+
+  &__panel {
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    padding: 11px;
+    border: 1px solid var(--netdm-edge);
+    border-radius: 8px;
+    background: var(--netdm-surface);
+
+    h3 {
+      margin: 0 0 9px;
+      font-size: 15px;
+      font-weight: 650;
+      line-height: 1.25;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  &__panelHeading {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    min-width: 0;
+    h3 { margin: 0; }
+    > span { color: var(--netdm-muted); font: 11px Consolas, monospace; overflow-wrap: anywhere; }
+  }
+
+  &__terminal {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+
+    .NetdmTerminalWorkspace__journal {
+      flex: 1 1 0;
+      margin: 0;
+      border: 1px solid var(--netdm-edge);
+      overflow: hidden;
+    }
+  }
+
+  &__editor {
+    .NetdmTools__panelHeading { margin-bottom: 8px; }
+    textarea { color: var(--netdm-text); }
+  }
+
+  &__eyebrow,
+  &__panel h3.NetdmTools__eyebrow {
+    margin: 0 0 8px;
+    color: var(--netdm-muted);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  &__actions { display: grid; gap: 6px; align-content: start; }
+
+  .NetdmTools__primary,
+  .NetdmToolsFiles__primary {
+    border-color: var(--netdm-accent);
+    background: var(--netdm-accent);
+    color: #0a1720;
+    font-weight: 650;
+
+    &:not(.Button--disabled):hover { background: #9deafa; color: #0a1720; }
+  }
+
+  &__runProgram,
+  &__kept {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--netdm-edge);
+  }
+
+  &__programLabel {
+    display: grid;
+    gap: 5px;
+    color: var(--netdm-muted);
+    font-size: 12px;
+    margin-bottom: 6px;
+  }
+
+  &__templates > .Button,
+  &__guide > .Button { margin-top: 10px; }
+
+  &__commandList {
+    display: grid;
+    gap: 2px;
+
+    button {
+      display: grid;
+      gap: 3px;
+      min-width: 0;
+      padding: 7px;
+      border: 0;
+      border-bottom: 1px solid var(--netdm-edge);
+      border-radius: 4px;
+      background: transparent;
+      color: var(--netdm-muted);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+
+      &:hover { background: var(--netdm-hover); }
+      > code { color: var(--netdm-accent); font: 12px Consolas, monospace; }
+      > span { font-size: 11px; }
+    }
+  }
+
+  .NetdmTerminalWorkspace__composer .NetdmTerminalWorkspace__commandMenu { display: none; }
+
+  @media (max-width: 760px) {
+    &__layout { grid-template-columns: minmax(0, 1fr) minmax(135px, 0.65fr); }
+    &__layout--terminal { grid-template-columns: minmax(0, 1fr); }
+    &__guide { display: none; }
+    .NetdmTerminalWorkspace__composer .NetdmTerminalWorkspace__commandMenu { display: block; }
+    &__templates, .NetdmToolsFiles__locations { grid-column: 1 / -1; }
+    &__templates .NetdmTools__actions { display: flex; flex-wrap: wrap; }
+  }
+
+  @media (max-width: 520px) {
+    padding: 7px;
+    &__layout { grid-template-columns: minmax(0, 1fr); }
+    &__layout:not(&__layout--terminal) > &__panel { overflow: visible; }
+    &__layout--editor { grid-template-rows: auto auto auto; }
+    &__panel { padding: 8px; }
+  }
+}
+
+.NetdmToolsFiles {
+  &__locations {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+  }
+
+  &__location {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding: 7px 8px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--netdm-muted);
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+
+    &:hover { background: var(--netdm-hover); }
+    &[aria-pressed='true'] { background: var(--netdm-accent-surface); color: var(--netdm-text); }
+  }
+
+  &__filter {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr);
+    align-items: center;
+    margin: 0 0 9px;
+    gap: 5px;
+    color: var(--netdm-muted);
+  }
+
+  &__entry {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--netdm-accent);
+    border-radius: 7px;
+    background: var(--netdm-accent-surface);
+    color: var(--netdm-text);
+
+    > .Icon { color: var(--netdm-accent); }
+  }
+
+  &__title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    font-size: 16px;
+    overflow-wrap: anywhere;
+
+    &[data-draft='true']::after {
+      content: '';
+      width: 6px;
+      height: 6px;
+      background: url('../../assets/netrun-tools/writable.svg') center no-repeat;
+    }
+  }
+
+  &__details {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 10px;
+    color: var(--netdm-muted);
+    dd { margin: 0; color: var(--netdm-text); }
+  }
+
+  &__preview {
+    max-height: 132px;
+    overflow: auto;
+    margin: 0 0 10px;
+    padding: 8px;
+    border: 1px solid var(--netdm-edge);
+    border-radius: 6px;
+    background: var(--netdm-recess);
+    color: var(--netdm-muted);
+    font: 11px/1.5 Consolas, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  &__empty { color: var(--netdm-muted); font-size: 12px; }
 }

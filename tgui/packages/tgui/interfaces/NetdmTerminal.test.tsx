@@ -56,7 +56,7 @@ test('результат термометра и доставка запроса
     records: [fields({ instance: 'atmos.alarm.e42', command: 'read', status: 'sent', operation: '987' })],
   }]);
   fireEvent.click(screen.getByLabelText('Проверить доставку'));
-  fireEvent.click(screen.getByLabelText('Получить показания'));
+  fireEvent.click(screen.getByLabelText('Показать ответ'));
   expect(commands()).toEqual(['jobs | where operation -eq "987"', 'result 987']);
 });
 
@@ -150,7 +150,7 @@ test('запуск скрипта открывает журнал и сохра�
   fireEvent.click(screen.getByRole('button', { name: 'Редактор' }));
   const editor = document.querySelector('textarea')!;
   expect(editor.closest('details')).toBeNull();
-  expect(screen.getByText('Диск').closest('details')?.open).toBe(false);
+  expect(screen.getByRole('button', { name: 'Файлы' })).toBeTruthy();
 
   fireEvent.input(editor, { target: { value: 'self | select node' } });
   fireEvent.click(screen.getByText('Запустить'));
@@ -158,6 +158,27 @@ test('запуск скрипта открывает журнал и сохра�
   expect(screen.getByRole('button', { name: 'Терминал', pressed: true })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Редактор' }));
   expect(document.querySelector('textarea')?.value).toBe('self | select node');
+});
+
+test('файлы используют подключённый диск и открывают исходник после ответа игры', () => {
+  const act = jest.fn();
+  const disk = { id: 'disk-ref', name: 'Data Disk', file: 'script-ref' };
+  const data = { ...terminalData(), disk };
+  const ui = render(<NetdmTerminalContent data={data} act={act} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Файлы' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Data Disk' }));
+  expect(screen.getAllByText('netdm.NDS1').length).toBeGreaterThan(0);
+  expect(act).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('В редактор'));
+  const { request } = act.mock.lastCall[1];
+  expect(typeof request).toBe('string');
+  expect(act).toHaveBeenLastCalledWith('load_disk', { disk: 'disk-ref', file: 'script-ref', request });
+  expect(screen.getByRole('button', { name: 'Файлы', pressed: true })).toBeTruthy();
+
+  ui.rerender(<NetdmTerminalContent data={{ ...data, loadedScript: { id: 1, request, source: 'self' } }} act={act} />);
+  expect(screen.getByRole('button', { name: 'Редактор', pressed: true })).toBeTruthy();
+  expect(document.querySelector('textarea')?.value).toBe('self');
 });
 
 test('команда с карты подставляется один раз и только после открытия вкладки', () => {
@@ -180,6 +201,103 @@ test('команда с карты подставляется один раз и
   expect(act).toHaveBeenCalledWith('run', { line: 'nodes' });
 });
 
+test('запоздалое чтение с диска сохраняет более новый черновик и выбранную вкладку', () => {
+  const act = jest.fn();
+  const disk = { id: 'disk', name: 'Data Disk', file: 'file' };
+  const data = { ...terminalData(), disk, loadedScript: { id: 8, request: 'old-window', source: 'old' } };
+  const ui = render(<NetdmTerminalContent data={data} act={act} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Файлы' }));
+  fireEvent.click(screen.getByRole('button', { name: disk.name }));
+  fireEvent.click(screen.getByText('В редактор'));
+  const { request } = act.mock.lastCall[1];
+  fireEvent.click(screen.getByRole('button', { name: 'Редактор' }));
+  const editor = document.querySelector('textarea')!;
+  expect(editor.value).toBe('');
+  fireEvent.input(editor, { target: { value: 'new draft' } });
+
+  ui.rerender(<NetdmTerminalContent data={{
+    ...data, loadedScript: { id: 9, request, source: 'old file' },
+  }} act={act} />);
+  expect(document.querySelector('textarea')).toBe(editor);
+  expect(editor.value).toBe('new draft');
+});
+
+test('смена диска и отказ при чтении освобождают ожидающий запрос', () => {
+  const act = jest.fn();
+  const disk = { id: 'disk-a', name: 'Data Disk', file: 'file' };
+  const data = { ...terminalData(), disk };
+  const ui = render(<NetdmTerminalContent data={data} act={act} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Файлы' }));
+  fireEvent.click(screen.getByRole('button', { name: disk.name }));
+  fireEvent.click(screen.getByText('В редактор'));
+  const first = act.mock.lastCall[1].request;
+
+  const newData = { ...data, disk: { ...disk, id: 'disk-b' } };
+  ui.rerender(<NetdmTerminalContent data={newData} act={act} />);
+  expect(screen.queryByText('Ожидание файла с диска…')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: disk.name }));
+  fireEvent.click(screen.getByText('В редактор'));
+  const second = act.mock.lastCall[1].request;
+  expect(second).not.toBe(first);
+  ui.rerender(<NetdmTerminalContent data={{
+    ...newData, loadedScript: { id: 1, request: first, source: 'wrong disk' },
+  }} act={act} />);
+  expect(screen.getByText('Ожидание файла с диска…')).toBeTruthy();
+  ui.rerender(<NetdmTerminalContent data={{
+    ...newData, loadedScript: { id: 2, request: second }, diskNotice: 'Ошибка чтения',
+  }} act={act} />);
+  expect(screen.getByRole('button', { name: 'Файлы', pressed: true })).toBeTruthy();
+  expect(screen.queryByText('Ожидание файла с диска…')).toBeNull();
+  expect(screen.getByText('Ошибка чтения')).toBeTruthy();
+});
+
+test('перезапись из редактора требует отдельного подтверждения после замены носителя', () => {
+  const act = jest.fn();
+  const data = { ...terminalData(), disk: { id: 'disk-a', name: 'Data Disk', file: 'file-a' } };
+  const ui = render(<NetdmTerminalContent data={data} act={act} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Редактор' }));
+  fireEvent.input(document.querySelector('textarea')!, { target: { value: 'self | count' } });
+  fireEvent.click(screen.getByText('На диск'));
+  expect(screen.getByText('Перезаписать netdm.NDS1?')).toBeTruthy();
+
+  const disk = { ...data.disk, id: 'disk-b', file: 'file-b' };
+  ui.rerender(<NetdmTerminalContent data={{ ...data, disk }} act={act} />);
+  expect(screen.queryByText('Перезаписать netdm.NDS1?')).toBeNull();
+  fireEvent.click(screen.getByText('На диск'));
+  expect(act).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Перезаписать netdm.NDS1?'));
+  expect(act).toHaveBeenCalledWith('save_disk', { disk: disk.id, file: disk.file, source: 'self | count' });
+});
+
+test('Tab сохраняет соседний текст при отступе, выделении и дополнении внутри слова', () => {
+  setup();
+  fireEvent.click(screen.getByRole('button', { name: 'Редактор' }));
+  const editor = document.querySelector('textarea')!;
+  fireEvent.input(editor, { target: { value: 'self | count' } });
+  editor.setSelectionRange(4, 4);
+  fireEvent.keyDown(editor, { key: 'Tab' });
+  expect(editor.value).toBe('self   | count');
+  editor.setSelectionRange(4, 7);
+  fireEvent.keyDown(editor, { key: 'Tab' });
+  expect(editor.value).toBe('self  | count');
+  fireEvent.input(editor, { target: { value: 'services | count' } });
+  editor.setSelectionRange(4, 4);
+  fireEvent.keyDown(editor, { key: 'Tab' });
+  expect(editor.value).toBe('services  | count');
+});
+
+test('журнал операций запрашивает результат по номеру для любого типа устройства', () => {
+  const { commands, push } = setup();
+  push([{
+    id: 1, line: 'jobs', records: [
+      fields({ operation: '42', instance: 'machine.apc.e9', command: 'status', outcome: 'delivered' }),
+    ],
+  }]);
+  fireEvent.click(screen.getByLabelText('Показать ответ'));
+  expect(commands()).toEqual(['result 42']);
+});
+
 test('журнал показывает ожидание, затем ответ по возвращённому номеру операции', () => {
   const { commands, push } = setup();
   const request = {
@@ -191,7 +309,7 @@ test('журнал показывает ожидание, затем ответ 
   push([request]);
   expect(screen.getByText('sent')).toBeTruthy();
   expect(screen.queryByText('101.3')).toBeNull();
-  fireEvent.click(screen.getByLabelText('Получить показания'));
+  fireEvent.click(screen.getByLabelText('Показать ответ'));
   expect(commands()).toEqual(['result 987']);
 
   push([request, { ...result, pending: true, status: null }]);

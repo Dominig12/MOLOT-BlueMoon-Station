@@ -18,6 +18,7 @@
 
 	idle_power_usage = 500
 	var/datum/techweb/stored_research
+	var/netdm_research_instance
 	var/network_id = RND_NETWORK_AUTO			//AUTO: станция — science_tech, иначе — сеть сервера рядом, без него автономная изолированная (дефолт)
 	var/techweb_type = /datum/techweb/isolated	//Тип техвеба нестанционной сети (фракционные подтипы)
 	//Code for point mining here.
@@ -38,10 +39,6 @@
 
 /obj/machinery/rnd/server/Initialize(mapload)
 	. = ..()
-	if(. != INITIALIZE_HINT_QDEL)
-		var/datum/component/netdm_node/node = netdm_make_node(src)
-		if(node)
-			SSnetdm_observe.research?.add_server(src, node)
 	GLOB.rndservers_list += src
 	SSresearch.servers |= src
 	alarmloop = new(src, !working)
@@ -50,6 +47,28 @@
 	name += " ([uppertext(server_id)])"
 	if(mapload)
 		return INITIALIZE_HINT_LATELOAD
+
+/obj/machinery/rnd/server/InitNetNode()
+	var/datum/component/netdm_node/node = ..("machine.rd.server")
+	if(!node)
+		return FALSE
+	node.host_class = "Server"
+	node.security = "secure"
+	node.ids = TRUE
+	node.max_presences = 2
+	var/datum/netdm_service_endpoint/endpoint = node.endpoint()
+	if(!endpoint)
+		return node
+	netdm_research_instance = node.offer("research.server", "research.status", list(
+		"status" = PROC_REF(netdm_read_status),
+		"view" = PROC_REF(netdm_read_view),
+		"research" = PROC_REF(netdm_purchase_research),
+		"backup" = netdm_command(PROC_REF(netdm_transfer_disk), allows_yield = TRUE),
+		"restore" = netdm_command(PROC_REF(netdm_transfer_disk), allows_yield = TRUE),
+		"diagnose" = PROC_REF(netdm_diagnose),
+	), instance = "research.srv-[endpoint.id]")
+	SSnetdm_observe.integration(/datum/netdm_research_service)?.add_server(src)
+	return node
 
 /obj/machinery/rnd/server/LateInitialize()
 	. = ..()
@@ -83,7 +102,162 @@
 	if(stored_research)
 		. += span_notice("Исследовательская сеть: <b>[stored_research.organization]</b>. Мультитул с пустым буфером копирует её с сервера, после чего клик по консоли или машине РнД подключает их к этой сети.")
 
+/// Called by the DM research service after delivery and verification of the server's web.
+/obj/machinery/rnd/server/proc/research_from_console(obj/machinery/computer/rdconsole/console, id, mob/user)
+	var/datum/techweb/web = stored_research
+	if(!web || web != console.stored_research || !web.available_nodes[id] || web.researched_nodes[id])
+		return FALSE
+	var/datum/techweb_node/TN = SSresearch.techweb_node_by_id(id)
+	if(!istype(TN))
+		return FALSE
+	var/list/price = TN.get_price(web)
+	if(!web.research_node_id(id))
+		return FALSE
+	investigate_log("[key_name(user)] researched [id]([json_encode(price)]) on techweb id [web.id].", INVESTIGATE_RESEARCH)
+	if(web == SSresearch.science_tech)
+		SSblackbox.record_feedback("associative", "science_techweb_unlock", 1, list("id" = "[id]", "name" = TN.display_name, "price" = "[json_encode(price)]", "time" = SQLtime()))
+	SSresearch.on_node_researched(id, web)
+	SEND_GLOBAL_SIGNAL(COMSIG_GLOB_RESEARCH_NODE_UNLOCKED, id)
+	var/obj/item/card/id/card = user?.get_idcard()
+	var/logname = isAI(user) ? "AI: [user.name]" : card ? "User: [card.registered_name]" : "Unknown"
+	web.research_logs += list(list(TN.display_name, price[TECHWEB_POINT_TYPE_GENERIC], logname, "[get_area(console)] ([console.x],[console.y],[console.z])"))
+	return TRUE
+
+/// Establish the DM sender from the endpoint and check that both devices still use the same web.
+/obj/machinery/rnd/server/proc/netdm_request_console(list/item)
+	if(QDELETED(src) || !is_operational() || !stored_research || !SSresearch.netdm_research_ready())
+		return null
+	var/obj/machinery/computer/rdconsole/console = SSnetdm_observe.services.registry.resolve(item["producer"], item["producerGeneration"])
+	if(!istype(console) || QDELETED(console) || !console.is_operational() || console.stored_research != stored_research)
+		return null
+	return console
+
+/obj/machinery/rnd/server/proc/netdm_read_status(list/item)
+	if(QDELETED(src) || !is_operational() || !stored_research || !SSresearch.netdm_research_ready())
+		return "storage_unavailable"
+	var/datum/techweb/web = stored_research
+	return list("result" = list("state" = "online", "revision" = 0, "available" = max(0, round(web.research_points[TECHWEB_POINT_TYPE_GENERIC] || 0)),
+		"unlocked" = length(web.researched_nodes), "catalog" = "dm"))
+
+/obj/machinery/rnd/server/proc/netdm_read_view(list/item)
+	var/obj/machinery/computer/rdconsole/console = netdm_request_console(item)
+	if(!console)
+		return "storage_unavailable"
+	var/list/pending = console.netdm_research_pending(item, "view_pending")
+	var/cursor = item["payload"]?["cursor"]
+	if(!pending || cursor != pending["arguments"]["cursor"])
+		return "unknown_request"
+	var/datum/techweb/web = stored_research
+	var/list/snapshot = pending["snapshot"]
+	if(!cursor)
+		var/list/nodes = list()
+		for(var/id in web.tiers)
+			if(web.hidden_nodes[id])
+				continue
+			var/datum/techweb_node/node = SSresearch.techweb_node_by_id(id)
+			if(istype(node))
+				var/list/costs = node.get_price(web)
+				nodes += list(list("id" = id, "tier" = web.tiers[id], "costs" = costs, "can_unlock" = !!web.can_afford(costs)))
+		snapshot = list("nodes" = nodes, "designs" = web.researched_designs.Copy(), "points" = json_encode(web.research_points),
+			"income" = json_encode(web.last_bitcoins || list()), "organization" = web.organization || "R&D")
+		pending["snapshot"] = snapshot
+	if(!snapshot)
+		return "unknown_request"
+	var/list/nodes = snapshot["nodes"]
+	var/list/designs = snapshot["designs"]
+	var/node_end = min((cursor + 1) * 16, length(nodes))
+	var/design_end = min((cursor + 1) * 48, length(designs))
+	var/list/node_page = list()
+	var/list/design_page = list()
+	for(var/index = cursor * 16 + 1, index <= node_end, index++)
+		node_page += list(nodes[index])
+	for(var/index = cursor * 48 + 1, index <= design_end, index++)
+		design_page += designs[index]
+	var/next = (node_end < length(nodes) || design_end < length(designs)) ? cursor + 1 : 0
+	return list("result" = list("cursor" = cursor, "next" = next, "nodes" = json_encode(node_page),
+		"designs" = json_encode(design_page), "points" = snapshot["points"], "income" = snapshot["income"], "organization" = snapshot["organization"]))
+
+/obj/machinery/rnd/server/proc/netdm_purchase_research(list/item)
+	var/obj/machinery/computer/rdconsole/console = netdm_request_console(item)
+	if(!console || console.locked || !console.research_control)
+		return "access_denied"
+	var/list/pending = console.netdm_research_pending(item)
+	var/list/payload = item["payload"]
+	var/id = payload["node"]
+	if(!pending || pending["arguments"]["node"] != id || \
+		pending["arguments"]["quote"] != payload["quote"])
+		return "unknown_request"
+	var/datum/techweb/web = stored_research
+	var/datum/techweb_node/node = SSresearch.techweb_node_by_id(id)
+	var/list/costs = istype(node) ? node.get_price(web) : null
+	var/outcome = "unknown_node"
+	if(costs)
+		if(web.researched_nodes[id])
+			outcome = "already_researched"
+		else if(!web.available_nodes[id])
+			outcome = "prerequisites_missing"
+		else if(!netdm_research_same_price(costs, pending["costs"]))
+			outcome = "quote_changed"
+		else if(!web.can_afford(costs))
+			outcome = "insufficient_points"
+		else
+			var/datum/weakref/user_ref = pending["user"]
+			outcome = research_from_console(console, id, user_ref?.resolve()) ? "researched" : "storage_unavailable"
+	return list("result" = list("outcome" = outcome, "node" = id, "revision" = 0,
+		"price" = round(costs?[TECHWEB_POINT_TYPE_GENERIC] || 0), "available" = max(0, round(web.research_points[TECHWEB_POINT_TYPE_GENERIC] || 0))))
+
+/obj/machinery/rnd/server/proc/netdm_research_same_price(list/current, list/quoted)
+	if(length(current) != length(quoted))
+		return FALSE
+	for(var/type in current)
+		if(current[type] != quoted[type])
+			return FALSE
+	return TRUE
+
+/obj/machinery/rnd/server/proc/netdm_transfer_disk(list/item)
+	var/obj/machinery/computer/rdconsole/console = netdm_request_console(item)
+	if(!console || console.locked)
+		return "access_denied"
+	var/list/pending = console.netdm_research_pending(item)
+	var/datum/weakref/disk_ref = pending?["disk"]
+	var/command = item["command"]
+	var/list/payload = item["payload"]
+	var/disk_key = payload?["disk"]
+	var/design_slot = payload?["designSlot"]
+	if(!pending || pending["arguments"]["disk"] != disk_key || pending["arguments"]["designSlot"] != design_slot)
+		return "disk_unavailable"
+	var/datum/techweb/web = stored_research
+	if(!isnull(design_slot))
+		var/obj/item/disk/design_disk/designs = disk_ref?.resolve()
+		if(command != "restore" || QDELETED(designs) || designs != console.d_disk || design_slot > designs.max_blueprints)
+			return "disk_unavailable"
+		if(design_slot)
+			var/datum/design/design = designs.blueprints[design_slot]
+			if(!design)
+				return "disk_unavailable"
+			web.add_design(design, TRUE)
+		else
+			for(var/datum/design/design in designs.blueprints)
+				web.add_design(design, TRUE)
+		return list("result" = list("disk" = disk_key, "state" = "restored", "nodes" = length(web.researched_nodes)))
+	var/obj/item/disk/tech_disk/disk = disk_ref?.resolve()
+	if(QDELETED(disk) || disk != console.t_disk)
+		return "disk_unavailable"
+	if(command == "backup")
+		web.copy_research_to(disk.stored_research)
+		disk.netdm_disk = null
+	else if(disk.netdm_disk)
+		var/list/manifest = SSresearch.netdm_research_disk_manifest(disk.netdm_disk)
+		if(!manifest)
+			return "unknown_disk"
+		web.netdm_import_knowledge(manifest["unlocked"], manifest["boosts"])
+	else
+		disk.stored_research.copy_research_to(web)
+	return list("result" = list("disk" = disk_key, "state" = (command == "backup" ? "written" : "restored"),
+		"nodes" = length(web.researched_nodes)))
+
 /obj/machinery/rnd/server/Destroy()
+	SSnetdm_observe?.integration(/datum/netdm_research_service)?.remove_server(src)
 	early_network = null
 	SSresearch.servers -= src
 	GLOB.rndservers_list -= src

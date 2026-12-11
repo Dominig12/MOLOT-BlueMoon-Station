@@ -1,9 +1,10 @@
 import { BooleanLike } from 'common/react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { Box, Button, Icon, NoticeBox, Section, Stack, Table } from '../components';
+import { Box, Button, Icon, NoticeBox, Section, Table } from '../components';
 import { NetdmScriptIDE } from './NetdmScriptIDE';
 import { SHELL_COMMANDS, tabComplete } from './netdmShell';
+import { NetdmWorkspaceFiles } from './NetdmWorkspaceFiles';
 
 type Field = { name: string; value: string };
 
@@ -43,7 +44,7 @@ export type NetdmTerminalData = {
   kept: string[] | null;
   disk: { id: string; name: string; file: string } | null;
   diskNotice: string | null;
-  loadedScript: { id: number; source: string } | null;
+  loadedScript: { id: number; request: string | null; source?: string } | null;
 };
 
 const STATUS_TEXT: Record<string, string> = {
@@ -69,6 +70,7 @@ const HELP_TOPICS = [
 
 const TERMINAL_PANES = [
   { id: 'terminal', icon: 'terminal', label: 'Терминал' },
+  { id: 'files', icon: 'folder-open', label: 'Файлы' },
   { id: 'editor', icon: 'code', label: 'Редактор' },
   { id: 'help', icon: 'question-circle', label: 'Справка' },
 ] as const;
@@ -78,6 +80,7 @@ type TerminalPane = typeof TERMINAL_PANES[number]['id'];
 const SCRIPT_EXAMPLES = {
   'Поиск серверов': 'services -type research.server | sort hops | first 3 | select instance hops',
   'Замер воздуха': '$alarms = services -type atmos.alarm | sort hops | first 1\nif $alarms\n  $alarms | invoke read reason=inspect\nend',
+  'Диагностика насоса': 'every 10\nservices -type atmos.pump | sort hops | first 1 | invoke diagnose',
   'Таймер программы': 'every 10\n$state = self | select node state',
   'Реакция на событие': 'observe atmos.o2_sensor -key oxygen -projection panel.v1 -mode queue -pending 4\non events -key oxygen | where pressureKPa -gt 130\nservices -type machine.control | first 1 | invoke set_power on=false\nwait\n$result | select instance outcome',
 };
@@ -117,12 +120,11 @@ const Records = (props: { entry: Entry; onCommand: (line: string) => void; onDra
       type: type && SERVICE_NAME.test(type) ? type : null,
       operation: operation && OPERATION_ID.test(operation) ? operation : null,
       alarm: type === 'atmos.alarm',
-      alarmRead: !!instance?.startsWith('atmos.alarm.') && valueOf(record, 'command') === 'read',
       stop: /^programs(?:\s|$)/i.test(entry.line) && program && OPERATION_ID.test(program) &&
         state && !['done', 'faulted', 'stopped', 'migrated'].includes(state) ? program : null,
     };
   });
-  const showActions = actions.some(action => action.instance || action.stop || (action.operation && (!listingJobs || action.alarmRead)));
+  const showActions = actions.some(action => action.instance || action.stop || action.operation);
   return (
     <Table>
       <Table.Row header>
@@ -132,7 +134,7 @@ const Records = (props: { entry: Entry; onCommand: (line: string) => void; onDra
         {showActions && <Table.Cell />}
       </Table.Row>
       {records.map((record, index) => {
-        const { instance, type, operation, alarm, alarmRead, stop } = actions[index];
+        const { instance, type, operation, alarm, stop } = actions[index];
         return (
           <Table.Row key={index}>
             {columns.map((name) => (
@@ -146,7 +148,7 @@ const Records = (props: { entry: Entry; onCommand: (line: string) => void; onDra
                 {instance && <Button icon="bell" aria-label="Подготовить подписку" tooltip="Заполнить командную строку для подписки" onClick={() => onDraft(`watch ${instance}`)} />}
                 {instance && alarm && <Button icon="tachometer-alt" aria-label="Снять показания" tooltip="Снять показания" onClick={() => onCommand(`invoke ${instance} read reason=inspect`)} />}
                 {operation && !listingJobs && <Button icon="tasks" aria-label="Проверить доставку" tooltip="Проверить доставку" onClick={() => onCommand(`jobs | where operation -eq "${operation}"`)} />}
-                {operation && alarmRead && <Button icon="poll" aria-label="Получить показания" tooltip="Получить показания" onClick={() => onCommand(`result ${operation}`)} />}
+                {operation && <Button icon="poll" aria-label="Показать ответ" tooltip="Запросить ответ устройства" onClick={() => onCommand(`result ${operation}`)} />}
                 {stop && <Button.Confirm icon="stop" content="Остановить" confirmContent="Остановить программу?" onClick={() => onStop(stop)} />}
               </Table.Cell>
             )}
@@ -157,7 +159,7 @@ const Records = (props: { entry: Entry; onCommand: (line: string) => void; onDra
   );
 };
 
-const failedEntry = (entry: Entry) => !entry.pending && !['ok', 'started', 'running', 'stopped', 'migrated'].includes(entry.status || '');
+const failedEntry = (entry: Entry) => !entry.pending && !['ok', 'valid', 'started', 'running', 'stopped', 'migrated'].includes(entry.status || '');
 
 const EntryView = (props: { entry: Entry; onCommand: (line: string) => void; onDraft: (line: string) => void; onStop: (id: string) => void }) => {
   const { entry, onCommand, onDraft, onStop } = props;
@@ -268,15 +270,18 @@ export const NetdmTerminalEvents = ({ data, onCommand }: {
   );
 };
 
-const editorCheckState = (entries: Entry[], checkTag: number | null, checkedSource: string, script: string) => {
-  if (checkTag === null) return undefined;
-  const entry = [...entries].reverse().find(item => item.line === `check ${checkTag}`);
+type CheckRequest = { tag: number; afterId: number; source: string };
+
+const editorCheckState = (entries: Entry[], check: CheckRequest | null, script: string) => {
+  if (!check) return undefined;
+  const entry = entries.find(item => item.id > check.afterId && item.line === `check ${check.tag}`);
   return {
     status: entry?.status ?? null,
     error: entry?.error,
     position: entry?.position,
-    pending: !entry || !!entry.pending,
-    stale: checkedSource !== script,
+    pending: !!entry?.pending,
+    missing: !entry,
+    stale: check.source !== script,
   };
 };
 
@@ -294,9 +299,7 @@ export const NetdmTerminalContent = ({ data, act, active = true, preset }: {
   const [programName, setProgramName] = useState('');
   const [keepProgram, setKeepProgram] = useState(false);
   const [pane, setPane] = useState<TerminalPane>('terminal');
-  const [checkedSource, setCheckedSource] = useState('');
-  const [checkTag, setCheckTag] = useState<number | null>(null);
-  const checkSerial = useRef(0);
+  const [check, setCheck] = useState<CheckRequest | null>(null);
   const [helpTopic, setHelpTopic] = useState('');
   const commandInput = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -304,16 +307,9 @@ export const NetdmTerminalContent = ({ data, act, active = true, preset }: {
   const handledPreset = useRef<number>(null);
   const focusPreset = useRef(false);
   const { disk, diskNotice, loadedScript } = data;
-  const loadedId = loadedScript?.id;
-  const loadedSource = loadedScript?.source;
-  useEffect(() => {
-    if (loadedSource !== undefined) {
-      setScript(loadedSource);
-    }
-  }, [loadedId, loadedSource]);
   const canRun = !!script.trim() && script.length <= data.scriptLimit;
   const canRunOnce = canRun && !/^(observe|on|every)\b/.test(script.trimStart());
-  const checkState = editorCheckState(data.entries, checkTag, checkedSource, script);
+  const checkState = editorCheckState(data.entries, check, script);
   const helpEntry = pane === 'help' ? [...data.entries].reverse().find(entry => entry.line === helpLine(helpTopic)) : undefined;
   // Dynamic completion pools: instances from the last `services`, nodes from the last `nodes`/`trace`.
   const completion = useMemo(() => {
@@ -403,227 +399,217 @@ export const NetdmTerminalContent = ({ data, act, active = true, preset }: {
     setPane('terminal');
   };
 
+  const saveDisk = () => {
+    if (disk) act('save_disk', { disk: disk.id, file: disk.file, source: script });
+  };
+
   return (
-    <div className="NetdmTerminalWorkspace">
-      <Stack vertical fill>
-        <Stack.Item>
-          <TerminalNavigation pane={pane} onPane={selectPane} />
-        </Stack.Item>
-        {pane !== 'editor' && (
-          <Stack.Item grow>
-            {pane === 'help' ? (
-              <Help
-                entry={helpEntry}
-                topic={helpTopic}
-                hasDraft={!!line.trim()}
-                onTopic={openHelp}
-                onExample={example => {
-                  setLine(example);
-                  setHistoryIndex(history.length);
-                  setPane('terminal');
-                }} />
-            ) : (
-              <Section
-                key="terminal-log"
-                className="NetdmTerminalWorkspace__journal"
-                role="region"
-                aria-label="Журнал терминала"
-                fill
-                scrollable
-                scrollableRef={log}
-                onScroll={() => {
-                  const node = log.current;
-                  if (node) {
-                    followLog.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
-                  }
-                }}>
-                {data.entries.length === 0 && <Box color="label">Ответы на команды появятся здесь.</Box>}
-                {data.entries.map(entry => (
-                  <EntryView key={entry.id} entry={entry} onCommand={run}
-                    onDraft={command => { setLine(command); setPane('terminal'); }}
-                    onStop={program => act('stop_program', { program })} />
-                ))}
-              </Section>
-            )}
-          </Stack.Item>
-        )}
-        {pane === 'editor' && (
-          <Stack.Item grow>
-            <Section scrollable fill className="NetdmTerminalWorkspace__editor">
-              <NetdmScriptIDE
-                key={loadedId}
-                source={script}
-                onChange={setScript}
-                limit={data.scriptLimit}
-                pool={completion}
-                check={checkState}
-                actions={
-                  <>
-                    {!script.trim() && (
-                      <select className="NetdmTerminalWorkspace__commandMenu" aria-label="Примеры скриптов" value=""
-                        onChange={event => {
-                          const example = SCRIPT_EXAMPLES[event.currentTarget.value as keyof typeof SCRIPT_EXAMPLES];
-                          if (example) setScript(example);
-                        }}>
-                        <option value="" disabled>Примеры</option>
-                        {Object.keys(SCRIPT_EXAMPLES).map(name => <option key={name}>{name}</option>)}
-                      </select>
-                    )}
-                    <Button
-                      icon="play"
-                      content="Запустить"
-                      disabled={!canRunOnce}
-                      tooltip="Однократный скрипт не допускает on/observe/every; запустите его как программу."
-                      onClick={() => launchScript('run_script', { source: script })}
-                    />
-                  </>
-                }
-                onCheck={() => {
-                  const tag = ++checkSerial.current;
-                  setCheckTag(tag);
-                  setCheckedSource(script);
-                  act('check_script', { source: script, name: SERVICE_NAME.test(programName) ? programName : 'draft', tag });
-                }}
-              />
-              <details className="NetdmTerminalWorkspace__editorTools">
-                <summary>{data.programsEnabled ? 'Программы и диск' : 'Диск'}</summary>
-                {!!data.programsEnabled && (
-                  <div className="NetdmTerminalWorkspace__programControls">
-                    <input
-                      className="NetdmTerminalWorkspace__programName"
-                      aria-label="Имя программы"
-                      maxLength={32}
-                      placeholder="Имя программы"
-                      value={programName}
-                      onChange={event => setProgramName(event.currentTarget.value)}
-                    />
-                    <Button
-                      icon="play"
-                      content="Запустить программу"
-                      disabled={!canRun || !/^[a-zA-Z0-9._-]+$/.test(programName)}
-                      onClick={() => launchScript('start_program', { name: programName, source: script, keep: keepProgram })}
-                    />
-                    {!!data.kept && (
-                      <Button.Checkbox
-                        checked={keepProgram}
-                        content="Хранить на устройстве"
-                        tooltip="Программа записывается на устройство и запускается при каждом его подключении к сети."
-                        onClick={() => setKeepProgram(!keepProgram)}
-                      />
-                    )}
-                  </div>
-                )}
-                {!!data.programsEnabled && !!data.kept && data.kept.length > 0 && (
-                  <Box mt={0.5}>
-                    <Box inline color="label" mr={0.5}>На устройстве:</Box>
-                    {data.kept.map((name) => (
-                      <Button.Confirm
-                        key={name}
-                        icon="times"
-                        content={name}
-                        confirmContent={`Не хранить ${name}?`}
-                        onClick={() => act('forget_program', { name })}
-                      />
-                    ))}
-                  </Box>
-                )}
-                {disk ? (
-                  <Box key={`${disk.id}/${disk.file}`} mt={0.5}>
-                    <Box color="label">{disk.name}{disk.file ? ' · netdm.NDS1' : ''}</Box>
-                    {disk.file ? (
-                      <Button.Confirm
-                        icon="save"
-                        content="Перезаписать"
-                        confirmContent="Перезаписать netdm.NDS1?"
-                        disabled={!canRun}
-                        onClick={() => act('save_disk', { disk: disk.id, file: disk.file, source: script })}
-                      />
-                    ) : (
-                      <Button
-                        icon="save"
-                        content="На диск"
-                        disabled={!canRun}
-                        onClick={() => act('save_disk', { disk: disk.id, file: disk.file, source: script })}
-                      />
-                    )}
-                    <Button.Confirm
-                      icon="folder-open"
-                      content="В редактор"
-                      confirmContent="Заменить текст редактора?"
-                      disabled={!disk.file}
-                      onClick={() => act('load_disk', { disk: disk.id, file: disk.file })}
-                    />
-                    <Button
-                      icon="play"
-                      content="Запустить с диска"
-                      disabled={!disk.file}
-                      onClick={() => launchScript('run_disk', { disk: disk.id, file: disk.file })}
-                    />
-                  </Box>
-                ) : (
-                  <Box color="label" mt={0.5}>Возьмите Data Disk в руку для записи или чтения.</Box>
-                )}
-              </details>
-              {diskNotice && <Box mt={0.5}>{diskNotice}</Box>}
-            </Section>
-          </Stack.Item>
-        )}
-        {pane === 'terminal' && (
-          <Stack.Item>
-            <div className="NetdmTerminalWorkspace__composer">
-              <select className="NetdmTerminalWorkspace__commandMenu" aria-label="Быстрые команды" value=""
-                onChange={event => { if (event.currentTarget.value) run(event.currentTarget.value); }}>
-                <option value="" disabled>Команды</option>
-                <option value="services">Сервисы</option>
-                <option value="jobs">Доставка</option>
-                {!!data.programsEnabled && <option value="programs">Программы</option>}
-              </select>
-              <input
-                ref={commandInput}
-                className="NetdmTerminalWorkspace__commandInput"
-                aria-label="Командная строка"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={data.limit}
-                placeholder="Введите команду"
-                title="Tab — автодополнение · ↑↓ — история · Enter — выполнить"
-                value={line}
-                onChange={event => setLine(event.currentTarget.value)}
-                onKeyDown={event => {
-                  if (event.nativeEvent.isComposing) {
-                    return;
-                  }
-                  if (event.key === 'Tab' && !event.shiftKey) {
-                    const completed = tabComplete(line, completion);
-                    if (completed !== line) {
-                      event.preventDefault();
-                      setLine(completed);
-                    }
-                    return;
-                  }
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    send(line);
-                  } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-                    event.preventDefault();
-                    recall(historyIndex + (event.key === 'ArrowUp' ? -1 : 1));
-                  }
-                }} />
-              <button className="NetdmTerminalWorkspace__execute" type="button" disabled={!line.trim()}
-                onClick={() => send(line)}>
-                Выполнить
-              </button>
-              {data.entries.length > 0 && (
-                <button className="NetdmTerminalWorkspace__clear" type="button" aria-label="Очистить журнал"
-                  title="Очистить журнал" onClick={() => act('clear')}>
-                  <Icon name="eraser" />
-                </button>
-              )}
+    <div className="NetdmTerminalWorkspace NetdmTools">
+      <header className="NetdmTools__header">
+        <TerminalNavigation pane={pane} onPane={selectPane} />
+        {diskNotice && <span className="NetdmTools__notice" role="status">{diskNotice}</span>}
+      </header>
+      {pane === 'files' && (
+        <NetdmWorkspaceFiles active={active} disk={disk} source={script} canSave={canRun} reply={loadedScript}
+          onOpenDraft={() => setPane('editor')}
+          onLoadDisk={request => {
+            if (disk?.file) act('load_disk', { disk: disk.id, file: disk.file, request });
+          }}
+          onLoaded={source => {
+            setScript(source);
+            setPane('editor');
+          }}
+          onSaveDisk={saveDisk}
+          onRunDisk={() => {
+            if (disk?.file) launchScript('run_disk', { disk: disk.id, file: disk.file });
+          }} />
+      )}
+      {pane === 'help' && (
+        <Help
+          entry={helpEntry}
+          topic={helpTopic}
+          hasDraft={!!line.trim()}
+          onTopic={openHelp}
+          onExample={example => {
+            setLine(example);
+            setHistoryIndex(history.length);
+            setPane('terminal');
+          }} />
+      )}
+      {pane === 'terminal' && (
+        <div className="NetdmTools__layout NetdmTools__layout--terminal">
+          <div className="NetdmTools__panel NetdmTools__terminal">
+            <div className="NetdmTools__panelHeading">
+              <h3>Журнал терминала</h3>
+              <span>{data.title}</span>
             </div>
-            {usageHint && <div className="NetdmTerminalWorkspace__usage">{usageHint}</div>}
-          </Stack.Item>
-        )}
-      </Stack>
+            <Section
+              className="NetdmTerminalWorkspace__journal"
+              role="region"
+              aria-label="Журнал терминала"
+              scrollable
+              scrollableRef={log}
+              onScroll={() => {
+                const node = log.current;
+                if (node) followLog.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+              }}>
+              {data.entries.length === 0 && <Box color="label">Ответы на команды появятся здесь.</Box>}
+              {data.entries.map(entry => (
+                <EntryView key={entry.id} entry={entry} onCommand={run}
+                  onDraft={command => { setLine(command); setPane('terminal'); }}
+                  onStop={program => act('stop_program', { program })} />
+              ))}
+            </Section>
+          <div className="NetdmTerminalWorkspace__composer">
+            <select className="NetdmTerminalWorkspace__commandMenu" aria-label="Быстрые команды" value=""
+              onChange={event => { if (event.currentTarget.value) run(event.currentTarget.value); }}>
+              <option value="" disabled>Команды</option>
+              <option value="services">Сервисы</option>
+              <option value="jobs">Доставка</option>
+              {!!data.programsEnabled && <option value="programs">Программы</option>}
+            </select>
+            <input
+              ref={commandInput}
+              className="NetdmTerminalWorkspace__commandInput"
+              aria-label="Командная строка"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={data.limit}
+              placeholder="Введите команду"
+              title="Tab — автодополнение · ↑↓ — история · Enter — выполнить"
+              value={line}
+              onChange={event => setLine(event.currentTarget.value)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing) {
+                  return;
+                }
+                if (event.key === 'Tab' && !event.shiftKey) {
+                  const completed = tabComplete(line, completion);
+                  if (completed !== line) {
+                    event.preventDefault();
+                    setLine(completed);
+                  }
+                  return;
+                }
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  send(line);
+                } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  recall(historyIndex + (event.key === 'ArrowUp' ? -1 : 1));
+                }
+              }} />
+            <button className="NetdmTerminalWorkspace__execute" type="button" disabled={!line.trim()}
+              onClick={() => send(line)}>
+              Выполнить
+            </button>
+            {data.entries.length > 0 && (
+              <button className="NetdmTerminalWorkspace__clear" type="button" aria-label="Очистить журнал"
+                title="Очистить журнал" onClick={() => act('clear')}>
+                <Icon name="eraser" />
+              </button>
+            )}
+          </div>
+          {usageHint && <div className="NetdmTerminalWorkspace__usage">{usageHint}</div>}
+          </div>
+          <aside className="NetdmTools__panel NetdmTools__inspector NetdmTools__guide">
+            <h3>Быстрые команды</h3>
+            <div className="NetdmTools__commandList">
+              {[
+                ['self', 'Текущий узел'],
+                ['services', 'Видимые сервисы'],
+                ['jobs', 'Доставка запросов'],
+                ...(data.programsEnabled ? [['programs', 'Запущенные программы']] : []),
+              ].map(([command, description]) => (
+                <button key={command} type="button" onClick={() => run(command)}>
+                  <code>{command}</code>
+                  <span>{description}</span>
+                </button>
+              ))}
+            </div>
+            <Button icon="question-circle" content="Справка по командам" onClick={() => selectPane('help')} />
+          </aside>
+        </div>
+      )}
+      {pane === 'editor' && (
+        <div className="NetdmTools__layout NetdmTools__layout--editor">
+          <aside className="NetdmTools__panel NetdmTools__templates">
+            <h3>Примеры</h3>
+            <div className="NetdmTools__actions">
+              {Object.entries(SCRIPT_EXAMPLES).map(([name, source]) => script.trim() && script !== source ? (
+                <Button.Confirm key={name} icon="code" content={name}
+                  confirmContent="Заменить черновик?" onClick={() => setScript(source)} />
+              ) : (
+                <Button key={name} icon="code" content={name} selected={script === source}
+                  onClick={() => setScript(source)} />
+              ))}
+            </div>
+          </aside>
+          <Section scrollable className="NetdmTools__panel NetdmTools__editor NetdmTerminalWorkspace__editor">
+            <div className="NetdmTools__panelHeading">
+              <h3>Черновик</h3>
+              <span>netdm.NDS1</span>
+            </div>
+            <NetdmScriptIDE
+              source={script}
+              onChange={setScript}
+              limit={data.scriptLimit}
+              pool={completion}
+              check={checkState}
+              actions={disk && (disk.file ? (
+                <Button.Confirm key={`${disk.id}/${disk.file}`} icon="save" content="На диск"
+                  confirmContent="Перезаписать netdm.NDS1?" disabled={!canRun} onClick={saveDisk} />
+              ) : (
+                <Button icon="save" content="На диск" disabled={!canRun} onClick={saveDisk} />
+              ))}
+              onCheck={() => {
+                const afterId = data.entries.at(-1)?.id ?? 0;
+                const tag = Math.max(afterId, check?.tag ?? 0) + 1;
+                setCheck({ tag, afterId, source: script });
+                act('check_script', { source: script, name: SERVICE_NAME.test(programName) ? programName : 'draft', tag });
+              }}
+            />
+          </Section>
+          <aside className="NetdmTools__panel NetdmTools__inspector">
+            <div className="NetdmTools__eyebrow">Среда выполнения</div>
+            <h3>{data.title}</h3>
+            <div className="NetdmTools__actions">
+              <Button className="NetdmTools__primary" icon="play" content="Запустить" disabled={!canRunOnce}
+                tooltip="Однократный запуск. Для every, on и observe используйте запуск программы."
+                onClick={() => launchScript('run_script', { source: script })} />
+            </div>
+            {!!data.programsEnabled && (
+              <div className="NetdmTools__runProgram">
+                <label className="NetdmTools__programLabel">
+                  Имя программы
+                  <input className="NetdmTerminalWorkspace__programName" maxLength={32}
+                    placeholder="pump-watch" value={programName} onChange={event => setProgramName(event.currentTarget.value)} />
+                </label>
+                <div className="NetdmTools__actions">
+                  <Button icon="play" content="Запустить программу" disabled={!canRun || !SERVICE_NAME.test(programName)}
+                    onClick={() => launchScript('start_program', { name: programName, source: script, keep: keepProgram })} />
+                  {!!data.kept && (
+                    <Button.Checkbox checked={keepProgram} content="Хранить на устройстве"
+                      tooltip="Сохранённая программа запускается при каждом подключении устройства к сети."
+                      onClick={() => setKeepProgram(!keepProgram)} />
+                  )}
+                </div>
+              </div>
+            )}
+            {!!data.kept?.length && (
+              <details className="NetdmTools__kept">
+                <summary>На устройстве</summary>
+                <div className="NetdmTools__actions">
+                  {data.kept.map(name => (
+                    <Button.Confirm key={name} icon="times" content={name}
+                      confirmContent={`Не хранить ${name}?`} onClick={() => act('forget_program', { name })} />
+                  ))}
+                </div>
+              </details>
+            )}
+          </aside>
+        </div>
+      )}
     </div>
   );
 };

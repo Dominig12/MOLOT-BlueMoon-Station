@@ -10,7 +10,7 @@ import { DeviceEntry } from './NetdmDeviceState';
 import { isSelectedPreview, NodeTravelChoice, nodeTravelChoice } from './netdmNodeTravel';
 import { knownAdjacentNodes, NearbyDestination, nearbyDestinations, NearbyNode } from './netdmPresenceNavigation';
 import { NetdmServiceActions } from './NetdmServiceActions';
-import { safeServiceIdentifier } from './NetdmServiceSchema';
+import { safeServiceIdentifier, selectDeviceService, serviceTitle } from './NetdmServiceSchema';
 import { SHELL_COMMANDS, ShellDynamicPool, tabComplete } from './netdmShell';
 import { NetdmSpaceDock, SpaceTab } from './NetdmSpaceDock';
 import { NetdmTerminalContent, NetdmTerminalData, NetdmTerminalEvents } from './NetdmTerminal';
@@ -163,6 +163,8 @@ const MODE = {
 /** DM sends its booleans as 0/1: render them only through `!!`. */
 type Data = {
   title: string;
+  worldTime?: number;
+  stationControls?: boolean;
   access: WorkspaceAccess;
   terminal?: NetdmTerminalData | null;
   z: number;
@@ -364,6 +366,9 @@ const CHAT_STATUS: Record<string, string> = {
 /** Actor-scoped context; selecting a service never sends a network command. */
 const NodePanel = (props: {
   view: View; id: string | null; services: Service[]; entries: DeviceEntry[]; activity: LifeEvent[];
+  worldTime?: number;
+  stationControls?: boolean;
+  canCallServices: boolean;
   otherPresences: number; travel: NodeTravelChoice; active: boolean; alarmPending: boolean;
   machinePending: boolean; routePending: boolean; watchedAlarm: string | null; hack?: HackState | null;
   selectedService?: string; onSelectService: (instance: string) => void;
@@ -375,7 +380,7 @@ const NodePanel = (props: {
   onSelectCamera: (instance: string) => void;
   onDoorAction: (instance: string, command: DoorAction) => void;
 }) => {
-  const { id, view, services, entries, activity, otherPresences, travel, active, alarmPending,
+  const { id, view, services, entries, activity, worldTime, stationControls, canCallServices, otherPresences, travel, active, alarmPending,
     machinePending, routePending, watchedAlarm, onPreview, onTrace, onPrepareTerminal, onWatchAlarm, onReadAlarm,
     onSetAlarm, onCommand, hack, onHack, onHackAnswer, onHackUse, onSelectCamera,
     onDoorAction, selectedService, onSelectService } = props;
@@ -384,26 +389,18 @@ const NodePanel = (props: {
     return <Box className="NetdmDock__empty">Выберите узел на карте.</Box>;
   }
   const here = services.filter(service => service.node === id);
-  const current = here.find(service => service.instance === selectedService) ??
-    here.find(service => service.type !== 'network.shell') ?? here[0] ?? null;
+  const current = selectDeviceService(here, selectedService);
   const stale = node.stale;
   const offline = isOffline(node.flags);
-  const disabled = !active || stale || offline || !!current?.stale;
+  const serviceUnavailable = stale || offline || !!current?.stale;
+  const disabled = !active || serviceUnavailable;
   const recent = activity.filter(item => item.node === id).slice(-3).reverse();
   const [nodeState, nodeStatus] = nodePanelStatus(stale, offline, travel);
-  const serviceName = (service: Service) => ({
-    'atmos.alarm': 'Панель атмосферы',
-    'atmos.telemetry': 'Датчик атмосферы',
-    'camera.access': 'Камера',
-    'machine.control': 'Управление питанием',
-    'machine.door': 'Шлюз',
-    'network.shell': 'Оболочка узла',
-    'pda.messenger': 'Сервер сообщений',
-    'research.server': 'Сервер исследований',
-  }[service.type] ?? service.type.replace(/\./g, ' '));
+  const serviceName = (service: Service) => service.cameraName || serviceTitle(service.type);
   const serviceActions = current && (
     <NetdmServiceActions key={current.instance} instance={current.instance}
-      type={current.type} entries={entries} disabled={disabled} onCommand={onCommand} />
+      type={current.type} entries={entries} disabled={!canCallServices || serviceUnavailable} onCommand={onCommand}
+      worldTime={worldTime} stationControls={stationControls} stale={serviceUnavailable} />
   );
   const serviceType = current?.type;
   const doorPanel = serviceType === 'machine.door' ? current?.doorPanel : null;
@@ -412,7 +409,7 @@ const NodePanel = (props: {
   return (
     <div className="NetdmNode NetdmSpaceContext">
       <div className="NetdmNode__overview">
-        <h3>{current ? current.cameraName || serviceName(current) : node.flags & FLAG_APC ? 'АПЦ' : 'Устройство'}</h3>
+        <h3>{current ? serviceName(current) : node.flags & FLAG_APC ? 'АПЦ' : 'Устройство'}</h3>
         <div className="NetdmNode__status" data-state={nodeState}>
           {nodeStatus}
           {otherPresences > 0 && <span title="Другие присутствия">◆ {otherPresences}</span>}
@@ -433,7 +430,7 @@ const NodePanel = (props: {
               <select value={current.instance} onChange={event => onSelectService(event.currentTarget.value)}>
                 {here.map(service => (
                   <option key={service.instance} value={service.instance}>
-                    {service.cameraName || serviceName(service)}{service.stale ? ' · устарел' : ''}
+                    {serviceName(service)}{service.stale ? ' · устарел' : ''}
                   </option>
                 ))}
               </select>
@@ -1218,6 +1215,7 @@ export const NetdmSpace = () => {
   const showTerminal = sideTab === 'terminal';
   const deviceTerminal = access?.terminal ? data.terminal : null;
   const useDevice = !!deviceTerminal && (!active || source === 'device');
+  const toolsConnection = showTerminal && useDevice ? !!deviceTerminal?.connectionReady : null;
   const terminalAct = useCallback((command: string, params: Record<string, unknown> = {}) => {
     act('terminal', { command, params });
   }, [act]);
@@ -1484,6 +1482,10 @@ export const NetdmSpace = () => {
         </div>
       )}
       <div className="NetdmWorkspace__pane NetdmWorkspace__presence" hidden={useDevice}>
+        <div className="NetdmTools__panelHeading">
+          <h3>Терминал присутствия</h3>
+          {active && <span className="NetdmTools__connection" data-source="presence">Узел {data.hostNode || 'присутствия'}</span>}
+        </div>
         <Section className="NetdmTerminalWorkspace__journal" scrollable fill>
           {data.log.length === 0 && (
             <Box color="label">{active ? 'Ответов пока нет.' : 'Войдите в сеть, чтобы отправлять команды.'}</Box>
@@ -1509,29 +1511,37 @@ export const NetdmSpace = () => {
 
   return (
     <Window width={1120} height={700} title={`Сеть · ${data.title}`}>
-      <Window.Content className="NetdmWorkspaceShell">
+      <Window.Content className={showTerminal ? 'NetdmWorkspaceShell NetdmWorkspaceShell--tools' : 'NetdmWorkspaceShell'}>
         <Stack fill vertical>
           <Stack.Item>
             <header className="NetdmToolbar">
               <div className="NetdmToolbar__identity">
-                <div className="NetdmToolbar__mode"><Icon name={mode.icon} /> {mode.label}</div>
-                <div className="NetdmToolbar__status" data-state={netrunPresence
-                  ? netrunPresence.state === 'traveling' ? 'moving' : 'active'
-                  : inside ? presence?.state : 'offline'} role="status">
-                  <span className="NetdmToolbar__dot" aria-hidden="true" />
-                  <div className="NetdmToolbar__statusText">
-                    <strong>{netrunPresence
-                      ? netrunPresence.state === 'traveling' ? 'В пути' : 'NETRUN подключён'
-                      : inside ? STATE_TEXT[presence.state ?? ''] ?? presence.state : 'Вне сети'}
-                    </strong>
-                    {inside && (
-                      <span>
-                        {presence.state === 'moving' ? ` → ${presence.to}` : data.hostNode ? ` · Узел ${data.hostNode}` : ''}
-                      </span>
-                    )}
-                    {!!reason && <small>{reason}</small>}
+                {showTerminal ? (
+                  <div className="NetdmToolbar__brand"><span aria-hidden="true">N /</span> NETRUN</div>
+                ) : <div className="NetdmToolbar__mode"><Icon name={mode.icon} /> {mode.label}</div>}
+                {toolsConnection !== null ? (
+                  <div className="NetdmTools__connection" role="status" data-connected={toolsConnection}>
+                    {toolsConnection ? 'Устройство подключено' : 'Устройство без связи'}
                   </div>
-                </div>
+                ) : (
+                  <div className="NetdmToolbar__status" data-state={netrunPresence
+                    ? netrunPresence.state === 'traveling' ? 'moving' : 'active'
+                    : inside ? presence?.state : 'offline'} role="status">
+                    <span className="NetdmToolbar__dot" aria-hidden="true" />
+                    <div className="NetdmToolbar__statusText">
+                      <strong>{netrunPresence
+                        ? netrunPresence.state === 'traveling' ? 'В пути' : 'NETRUN подключён'
+                        : inside ? STATE_TEXT[presence.state ?? ''] ?? presence.state : 'Вне сети'}
+                      </strong>
+                      {inside && (
+                        <span>
+                          {presence.state === 'moving' ? ` → ${presence.to}` : data.hostNode ? ` · Узел ${data.hostNode}` : ''}
+                        </span>
+                      )}
+                      {!!reason && <small>{reason}</small>}
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="NetdmToolbar__controls">
                 {showTerminal && deviceTerminal && active && (
@@ -1631,7 +1641,7 @@ export const NetdmSpace = () => {
           </Stack.Item>
           <Stack.Item grow minHeight={0}>
             <Stack fill className="NetdmUnifiedGrid" data-active-tab={sideTab}>
-              <Stack.Item grow minWidth={0} position="relative" className="NetdmUnifiedGrid__map">
+              <Stack.Item grow minWidth={0} className="NetdmUnifiedGrid__map" aria-hidden={showTerminal || undefined}>
                 {failure && mapView.nodes.size > 0 && (
                   <FallbackList
                     view={mapView}
@@ -1711,7 +1721,9 @@ export const NetdmSpace = () => {
                       act={(action, params) => act(`netrun_${action}`, params)}
                       hosts={hostChoices}
                       selected={netrunTarget}
+                      worldTime={data.worldTime}
                       onSelect={setPreferredHost}
+                      onShowDevices={() => selectTab('node')}
                     />
                   )}
                   {sideTab === 'node' && (
@@ -1721,6 +1733,9 @@ export const NetdmSpace = () => {
                       id={shown}
                       services={data.services}
                       entries={entries}
+                      worldTime={data.worldTime}
+                      stationControls={data.stationControls}
+                      canCallServices={!!deviceTerminal || active}
                       activity={life.activity}
                       travel={selectedTravel}
                       otherPresences={shown ? otherPresences?.[shown] ?? 0 : 0}
@@ -1744,8 +1759,8 @@ export const NetdmSpace = () => {
                       onTrace={trace}
                       onPrepareTerminal={active || deviceTerminal ? prepareTerminal : undefined}
                       onCommand={command => {
-                        if (active && command.length <= 1024) {
-                          act('act', { line: command });
+                        if ((deviceTerminal || active) && command.length <= 1024) {
+                          act(deviceTerminal ? 'service_command' : 'act', { line: command });
                         }
                       }} />
                   )}

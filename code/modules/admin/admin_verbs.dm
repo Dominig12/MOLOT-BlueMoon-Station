@@ -957,7 +957,7 @@ GLOBAL_PROTECT(admin_verbs_hideable)
 	set category = "Admin"
 	if(!check_rights(R_ADMIN))
 		return
-	if(!SSnetdm_observe?.observing() || !SSnetdm_observe.diagnostics)
+	if(!SSnetdm_observe?.observing() || !SSnetdm_observe.integration(/datum/netdm_diagnostics))
 		to_chat(src, span_warning("netDM Observe не запущен."))
 		return
 	var/obj/machinery/power/apc/nearest
@@ -972,7 +972,7 @@ GLOBAL_PROTECT(admin_verbs_hideable)
 	if(!nearest)
 		to_chat(src, span_warning("Нет опубликованной точки доступа рядом."))
 		return
-	SSnetdm_observe.diagnostics.open_terminal(nearest, mob)
+	SSnetdm_observe.integration(/datum/netdm_diagnostics).open_terminal(nearest, mob)
 
 /client/proc/netdm_incidents()
 	set name = "netDM: Network Incidents"

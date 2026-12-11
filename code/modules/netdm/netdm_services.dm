@@ -190,6 +190,14 @@
 		return list("applied" = TRUE, "result" = islist(result) ? result : null)
 	return list("applied" = FALSE, "reason" = istext(executed) ? executed : "rejected")
 
+/datum/netdm_effect_dispatcher/proc/command_for(datum/target, list/item)
+	return command_handlers["[item["serviceType"]]/[item["command"]]"]
+
+/datum/netdm_effect_dispatcher/proc/effect_for(datum/target, list/item)
+	if(item["kind"] == "result")
+		return result_handlers["[item["serviceType"]]/[item["command"]]"] || result_handlers[item["command"]]
+	return handlers[item["schema"]]
+
 /datum/netdm_effect_dispatcher/proc/run_deferred_command(datum/netdm_command_handler/handler, list/item, datum/netdm_endpoint_registry/registry, epoch)
 	if(command_epoch != epoch)
 		return
@@ -212,7 +220,7 @@
 	var/datum/target = registry.resolve(item["recipient"], item["recipientGeneration"])
 	var/kind = item["kind"]
 	if(kind == "command")
-		var/datum/netdm_command_handler/command_handler = command_handlers["[item["serviceType"]]/[item["command"]]"]
+		var/datum/netdm_command_handler/command_handler = command_for(target, item)
 		if(!command_handler)
 			return list("applied" = FALSE, "reason" = "unsupported_command")
 		if(!target)
@@ -230,8 +238,7 @@
 	var/observed = FALSE
 	if(kind == "event" && target)
 		observed = observe_event(target, item)
-	var/datum/netdm_effect_handler/handler = kind == "result" \
-		? (result_handlers["[item["serviceType"]]/[item["command"]]"] || result_handlers[item["command"]]) : handlers[item["schema"]]
+	var/datum/netdm_effect_handler/handler = effect_for(target, item)
 	if(!handler)
 		// A subscription created by a resident Host program is not necessarily
 		// declared in DM's service lane. The packet was still delivered and the
@@ -253,7 +260,30 @@
 // on drift between the two copies.
 
 /datum/netdm_effect_dispatcher/game
-	// No new fields: the game only overrides the two hooks and uses the weak registry.
+
+/datum/netdm_effect_dispatcher/game/proc/recipient_component(datum/target, list/item)
+	if(!target)
+		return null
+	var/datum/netdm_service_lane/lane = SSnetdm_observe.services
+	var/datum/netdm_service_endpoint/endpoint = lane.endpoints[item["recipient"]]
+	var/datum/component/netdm_node/node = endpoint?.node
+	return (istype(node) && !QDELETED(node) && node.parent == target) ? node : null
+
+/datum/netdm_effect_dispatcher/game/command_for(datum/target, list/item)
+	var/datum/component/netdm_node/node = recipient_component(target, item)
+	return node?.command_for(item)
+
+/datum/netdm_effect_dispatcher/game/effect_for(datum/target, list/item)
+	var/datum/component/netdm_node/node = recipient_component(target, item)
+	var/datum/netdm_effect_handler/handler = node?.effect_for(item) || ..()
+	if(handler || item["kind"] != "result")
+		return handler
+	var/static/datum/netdm_effect_handler/typed_result/result = new
+	return result
+
+/// The Host has already checked the result against its contract. A passive reply needs only an ACK.
+/datum/netdm_effect_handler/typed_result/apply(datum/target, list/item)
+	return (item["outcome"] == "rejected_by_world" || islist(item["payload"])) ? TRUE : "invalid_result"
 
 /datum/netdm_effect_dispatcher/game/command_applied(delivery_id, list/outcome)
 	var/datum/netdm_service_lane/lane = SSnetdm_observe?.services
