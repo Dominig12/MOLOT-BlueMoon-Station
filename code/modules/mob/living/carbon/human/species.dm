@@ -1009,7 +1009,12 @@ GLOBAL_LIST_EMPTY(roundstart_race_names)
 	var/datum/action/found_action = search_coiling_action(H)
 	grant_of_remove_coiling_action(H, found_action, tauric)
 
+	var/obj/item/clothing/neck_cloak = H.wear_neck
+	var/obj/item/clothing/suit_cloak = H.wear_suit
 	for(var/mutant_part in mutant_bodyparts)
+		if((istype(neck_cloak) && neck_cloak.conceals_mutant_part(mutant_part)) || (istype(suit_cloak) && suit_cloak.conceals_mutant_part(mutant_part)))
+			bodyparts_to_add -= mutant_part
+			continue
 		var/reference_list = GLOB.mutant_reference_list[mutant_part]
 		if(reference_list)
 			var/datum/sprite_accessory/S
@@ -2561,11 +2566,13 @@ GLOBAL_LIST_EMPTY(roundstart_race_names)
 		if(BURN)
 			H.damageoverlaytemp = 20
 			var/damage_amount = forced ? damage : damage * hit_percent * burnmod * H.physiology.burn_mod * H.physiology.heretic_ascension_mod
+			var/burn_before = H.getFireLoss()
 			if(BP)
 				if(BP.receive_damage(0, damage_amount, wound_bonus = wound_bonus, bare_wound_bonus = bare_wound_bonus, sharpness = sharpness, can_dismember = can_dismember))
 					H.update_damage_overlays()
 			else
 				H.adjustFireLoss(damage_amount)
+			H.burn_blood(H.getFireLoss() - burn_before)
 		if(TOX)
 			var/damage_amount = forced ? damage : damage * hit_percent * H.physiology.tox_mod
 			H.adjustToxLoss(damage_amount)
