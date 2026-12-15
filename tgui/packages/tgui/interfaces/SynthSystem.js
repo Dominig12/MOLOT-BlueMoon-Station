@@ -18,6 +18,7 @@ const METRICS = [
 ];
 
 const TABS = [
+  { id: 'body', label: 'Тело' },
   { id: 'performance', label: 'Производительность' },
   { id: 'apps', label: 'Приложения' },
   { id: 'radio', label: 'Управление радиочастотой' },
@@ -421,11 +422,166 @@ const RadioPanel = props => {
   );
 };
 
+const BodyPanel = ({ act, data }) => {
+  const synthetic = data.synthetic;
+  if (!synthetic || !synthetic.available) {
+    return (
+      <div className="sm-bodytab">
+        <div className="sm-notice sm-notice--bad">Модульное тело недоступно.</div>
+      </div>
+    );
+  }
+  const diagnostics = synthetic.diagnostics || [];
+  const powerSources = synthetic.power_sources || [];
+  const hfSources = synthetic.hf_sources || [];
+  const pumpFlow = synthetic.pump_flow || 0;
+  const parts = synthetic.parts || [];
+  const valves = synthetic.valves || [];
+  const tests = synthetic.tests || [];
+  const testRunning = !!synthetic.test_running;
+  const formatResource = (value, capacity, unit) => {
+    const percent = capacity > 0 ? Math.round((value / capacity) * 100) : 0;
+    return `${percent}% · ${value} / ${capacity} ${unit}`;
+  };
+  return (
+    <div className="sm-bodytab">
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <button type="button" className="sm-link" onClick={() => act('synthetic_refresh')}>
+          Обновить
+        </button>
+      </div>
+      <div className="sm-panel">
+        <div className="sm-panel__head">СОСТОЯНИЕ СИСТЕМ</div>
+        <div className="sm-bodytab__diagnostics">
+          {diagnostics.length === 0 ? (
+            <div className="sm-empty">Данных диагностики нет.</div>
+          ) : (
+            diagnostics.map((line, index) => (
+              <div className="sm-bodytab__line" key={index}>
+                {line}
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+      <div className="sm-panel">
+        <div className="sm-panel__head">ИСТОЧНИКИ ПИТАНИЯ</div>
+        {powerSources.length === 0 ? (
+          <div className="sm-empty">Действующие источники питания не найдены.</div>
+        ) : (
+          powerSources.map((source, index) => (
+            <div className="sm-table__row" key={`power-${index}`}>
+              <span className="sm-bodytab__line">{source.name}</span>
+              <span className="sm-table__value">
+                {formatResource(source.charge, source.capacity, 'GQ')}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+      <div className="sm-panel">
+        <div className="sm-panel__head">КОНТУР HF</div>
+        {hfSources.length === 0 ? (
+          <div className="sm-empty">Баки HF не найдены.</div>
+        ) : (
+          hfSources.map((source, index) => (
+            <div className="sm-table__row" key={`hf-${index}`}>
+              <span className="sm-bodytab__line">{source.name}</span>
+              <span className="sm-table__value">
+                {formatResource(source.volume, source.capacity, 'HF')}
+              </span>
+            </div>
+          ))
+        )}
+        <div className="sm-table__row">
+          <span className="sm-bodytab__line">Поток помпы</span>
+          <span
+            className={`sm-table__value ${pumpFlow > 0 ? 'sm-fact__ok' : 'sm-fact__bad'}`}>
+            {pumpFlow > 0 ? pumpFlow : 'нет потока'}
+          </span>
+        </div>
+      </div>
+      <div className="sm-panel">
+        <div className="sm-panel__head">СОСТАВ ТЕЛА</div>
+        {parts.length === 0 ? (
+          <div className="sm-empty">Установленных модулей нет.</div>
+        ) : (
+          parts.map(part => (
+            <div className="sm-bodytab__part" key={part.zone}>
+              <span className="sm-bodytab__part-name">{part.name}</span>
+              <span className="sm-bodytab__modules">
+                {part.modules.map(module => (
+                  <span
+                    className="sm-bodytab__module"
+                    title={module.mount}
+                    key={`${module.mount}-${module.module}`}>
+                    {module.module}
+                    {module.state ? ` · ${module.state}` : ''}
+                  </span>
+                ))}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+      <div className="sm-panel">
+        <div className="sm-panel__head">КЛАПАНЫ</div>
+        {valves.length === 0 ? (
+          <div className="sm-empty">Клапаны не найдены.</div>
+        ) : (
+          valves.map(valve => (
+            <div className="sm-table__row" key={valve.id}>
+              <span className="sm-bodytab__valve">
+                <span className="sm-bodytab__line">
+                  Клапан в {valve.location}: {valve.open ? 'открыт' : 'закрыт'}
+                  {!valve.controllable && ' · нет управления'}
+                </span>
+                <span className="sm-bodytab__effect">{valve.consequence}</span>
+              </span>
+              <button
+                type="button"
+                className={`sm-btn ${valve.open ? 'sm-btn--bad' : 'sm-btn--good'}`}
+                disabled={!valve.controllable}
+                onClick={() => act('synthetic_valve_toggle', { id: valve.id })}>
+                {valve.open ? 'Перекрыть' : 'Открыть'}
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+      <div className="sm-panel">
+        <div className="sm-panel__head">ПРОВЕРКИ ПОД НАГРУЗКОЙ</div>
+        {testRunning && (
+          <div className="sm-notice sm-notice--warn">Идёт проверка под нагрузкой.</div>
+        )}
+        {tests.length === 0 ? (
+          <div className="sm-empty">Проверки не требуются.</div>
+        ) : (
+          tests.map(test => (
+            <div className="sm-table__row" key={`${test.type}-${test.id}`}>
+              <span className="sm-bodytab__line">{test.label}</span>
+              <button
+                type="button"
+                className="sm-btn"
+                disabled={testRunning}
+                onClick={() =>
+                  act('synthetic_test_start', { id: test.id, test: test.type })
+                }>
+                Проверить
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const SynthSystem = props => {
   const { act, data } = useBackend();
   const { name, species, station_time, online, ntnet_connected } = data;
   const connected = !!ntnet_connected;
-  const [tab, setTab] = useState('performance');
+  const [tab, setTab] = useState('body');
   const [graphs, setGraphs] = useState(() => {
     const initial = {};
     for (const metric of METRICS) {
@@ -508,6 +664,7 @@ export const SynthSystem = props => {
           </div>
 
           <div className="sm-body">
+            {tab === 'body' && <BodyPanel act={act} data={data} />}
             {tab === 'performance' && (
               <div className="sm-perf">
                 <div className="sm-graphs">
@@ -859,6 +1016,65 @@ export const SynthSystem = props => {
             gap: 10px;
             padding: 12px 14px 14px;
             overflow: auto;
+          }
+          .sm-bodytab {
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            min-height: 0;
+            gap: 10px;
+            padding: 12px 14px 14px;
+            overflow: auto;
+          }
+          .sm-bodytab__diagnostics {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 10px 12px;
+          }
+          .sm-bodytab__line {
+            color: #b7c7d9;
+            font-size: 12px;
+            line-height: 1.55;
+          }
+          .sm-bodytab__part {
+            display: flex;
+            gap: 10px;
+            padding: 8px 12px;
+            border-bottom: 1px solid #1b2530;
+          }
+          .sm-bodytab__part:last-child { border-bottom: none; }
+          .sm-bodytab__part-name {
+            width: 96px;
+            flex-shrink: 0;
+            color: #8fa3b8;
+            font-size: 10px;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+          }
+          .sm-bodytab__modules {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+          }
+          .sm-bodytab__module {
+            padding: 2px 6px;
+            border: 1px solid #243040;
+            border-radius: 2px;
+            background: #0e141b;
+            color: #b7c7d9;
+            font-size: 10px;
+          }
+          .sm-bodytab__valve {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            min-width: 0;
+          }
+          .sm-bodytab__effect {
+            color: #6f8499;
+            font-size: 10px;
+            line-height: 1.35;
           }
           .sm-storage {
             padding: 10px 12px;

@@ -2209,6 +2209,8 @@ GLOBAL_LIST_EMPTY(roundstart_race_names)
 /datum/species/proc/spec_attack_hand(mob/living/carbon/human/M, mob/living/carbon/human/H, datum/martial_art/attacker_style, act_intent, attackchain_flags)
 	if(!istype(M))
 		return
+	if(!SEND_SIGNAL(M, COMSIG_SYNTHETIC_LEG_ATTACK_CHECK, H, act_intent) && SEND_SIGNAL(M, COMSIG_SYNTHETIC_UNARMED_BLOCK))
+		return
 	CHECK_DNA_AND_SPECIES(M)
 	CHECK_DNA_AND_SPECIES(H)
 

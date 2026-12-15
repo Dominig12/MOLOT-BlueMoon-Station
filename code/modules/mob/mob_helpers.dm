@@ -775,6 +775,10 @@ GLOBAL_LIST(unit_test_ghost_notifications)
 		return
 	var/old_name = real_name
 	SEND_SOUND(src, 'sound/misc/server-ready.ogg')
+	// Удерживаем активацию до конца загрузки внешности, включая замену конечностей.
+	var/datum/component/synthetic_body_deferral/existing_synthetic_deferral = GetComponent(/datum/component/synthetic_body_deferral)
+	if(!existing_synthetic_deferral)
+		AddComponent(/datum/component/synthetic_body_deferral)
 	client.prefs.copy_to(src)
 	client.prefs.apply_prefs_modified_limbs(src)
 	client.prefs.apply_prefs_body_mods(src)
@@ -805,6 +809,11 @@ GLOBAL_LIST(unit_test_ghost_notifications)
 	to_chat(src, "<span class='boldannounce'>Ваша голова немного побаливает.</span>")
 	log_game("[key_name(src)] has loaded their default appearance for a ghost role.")
 	message_admins("[ADMIN_LOOKUPFLW(src)] has loaded their default appearance for a ghost role.")
+	if(!existing_synthetic_deferral)
+		var/datum/component/synthetic_body_deferral/synthetic_deferral = GetComponent(/datum/component/synthetic_body_deferral)
+		if(synthetic_deferral)
+			qdel(synthetic_deferral)
+		finish_synthetic_profile_change()
 	return
 
 //This Assigns the selected character's quirks

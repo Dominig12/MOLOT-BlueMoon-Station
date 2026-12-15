@@ -7,9 +7,14 @@
 
 /mob/living/carbon/human/UnarmedAttack(atom/A, proximity, intent = a_intent, attackchain_flags = NONE)
 
-	if(!has_active_hand()) //can't attack without a hand.
-		to_chat(src, "<span class='notice'>You look at your arm and sigh.</span>")
-		return
+	var/leg_attack_only = FALSE
+	if(!has_active_hand()) // без действующей руки доступны только удары ногой
+		if(SEND_SIGNAL(src, COMSIG_SYNTHETIC_LEG_ATTACK_CHECK, A, intent))
+			leg_attack_only = TRUE
+		else
+			if(!SEND_SIGNAL(src, COMSIG_SYNTHETIC_UNARMED_BLOCK))
+				to_chat(src, "<span class='notice'>You look at your arm and sigh.</span>")
+			return
 
 	var/obj/item/bodypart/check_arm = get_active_hand()
 	if(check_arm && check_arm.is_disabled() == BODYPART_DISABLED_WOUND)
@@ -23,13 +28,14 @@
 	// If the gloves do anything, have them return TRUE to stop
 	// normal attack_hand() here.
 	var/obj/item/clothing/gloves/G = gloves // not typecast specifically enough in defines
-	if(proximity && istype(G))
+	if(!leg_attack_only && proximity && istype(G))
 		. |= G.Touch(A, TRUE)
 		if(. & INTERRUPT_UNARMED_ATTACK)
 			return
 
-	for(var/datum/mutation/human/HM in dna.mutations)
-		. |= HM.on_attack_hand(A, proximity, intent, .)
+	if(!leg_attack_only)
+		for(var/datum/mutation/human/HM in dna.mutations)
+			. |= HM.on_attack_hand(A, proximity, intent, .)
 
 	if(. & INTERRUPT_UNARMED_ATTACK)
 		return

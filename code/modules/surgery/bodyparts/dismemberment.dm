@@ -121,6 +121,9 @@
 		W.remove_wound(TRUE)
 
 	owner = null
+	if(ishuman(C))
+		var/mob/living/carbon/human/H = C
+		SEND_SIGNAL(H, COMSIG_SYNTHETIC_BODY_REFRESH) // BLUEMOON ADD - пересобрать индекс модульных частей после отделения конечности
 	bleed_overlay_icon = null
 	C.update_wound_overlays()
 	C.update_bandage_overlays()
@@ -400,6 +403,9 @@
 	C.update_mobility()
 	SEND_SIGNAL(src, COMSIG_PROTEAN_LIMB_OWNER)
 	SEND_SIGNAL(C, COMSIG_PROTEAN_LIMB_ATTACHED, src, special)
+	if(ishuman(C))
+		var/mob/living/carbon/human/H = C
+		SEND_SIGNAL(H, COMSIG_SYNTHETIC_BODY_REFRESH) // BLUEMOON ADD - пересобрать индекс модульных частей после присоединения конечности
 
 /obj/item/bodypart/head/attach_limb(mob/living/carbon/C, special)
 	//Transfer some head appearance vars over

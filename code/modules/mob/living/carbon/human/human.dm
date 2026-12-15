@@ -1692,8 +1692,11 @@ Mark this mob, then navigate to the preferences of the client you desire and cal
 		return FALSE
 
 	if(I.tool_behaviour == TOOL_SCREWDRIVER)
-		var/open_head = user.zone_selected == BODY_ZONE_HEAD
-		var/panel_zone = open_head ? BODY_ZONE_HEAD : BODY_ZONE_CHEST
+		var/selected_zone = check_zone(user.zone_selected)
+		if(selected_zone != BODY_ZONE_HEAD && selected_zone != BODY_ZONE_CHEST)
+			return FALSE
+		var/open_head = selected_zone == BODY_ZONE_HEAD
+		var/panel_zone = selected_zone
 		var/target_open = open_head ? synth_head_panel_open : battery_panel_open
 		if(!target_open && open_head && !synth_radio)
 			to_chat(user, span_warning("Встроенное радио не установлено - панели ключей нет."))
@@ -1703,7 +1706,9 @@ Mark this mob, then navigate to the preferences of the client you desire and cal
 			return TRUE
 		if(!I.use_tool(src, user, 2 SECONDS, volume = 50))
 			return TRUE
-		if(QDELETED(src) || QDELETED(user) || !isrobotic(src) || (lying && surgeries.len))
+		if(QDELETED(src) || QDELETED(user) || QDELETED(I) || !isrobotic(src) || (lying && surgeries.len))
+			return TRUE
+		if(check_zone(user.zone_selected) != panel_zone || !user.is_holding(I))
 			return TRUE
 		if(target_open != (open_head ? synth_head_panel_open : battery_panel_open))
 			return TRUE
@@ -1713,18 +1718,17 @@ Mark this mob, then navigate to the preferences of the client you desire and cal
 			to_chat(user, span_warning("Экипировка закрывает доступ к панели."))
 			return TRUE
 		if(open_head)
-			synth_head_panel_open = !synth_head_panel_open
-			// Панели взаимоисключающи: открытие одной закрывает другую.
-			if(synth_head_panel_open)
-				battery_panel_open = FALSE
+			if(!target_open)
+				close_synthetic_panels()
+			synth_head_panel_open = !target_open
 			visible_message(
 				span_notice("[user] [synth_head_panel_open ? "открывает" : "закрывает"] панель ключей на голове [src]."),
 				span_notice("Вы [synth_head_panel_open ? "открываете" : "закрываете"] панель ключей в голове."),
 			)
 		else
-			battery_panel_open = !battery_panel_open
-			if(battery_panel_open)
-				synth_head_panel_open = FALSE
+			if(!target_open)
+				close_synthetic_panels()
+			battery_panel_open = !target_open
 			visible_message(
 				span_notice("[user] [battery_panel_open ? "открывает" : "закрывает"] панель батареи на [src]."),
 				span_notice("Вы [battery_panel_open ? "открываете" : "закрываете"] панель батареи."),
@@ -1735,8 +1739,14 @@ Mark this mob, then navigate to the preferences of the client you desire and cal
 		if(!synth_radio)
 			to_chat(user, span_warning("Встроенное радио не установлено."))
 			return TRUE
-		if(!synth_head_panel_open && !battery_panel_open)
-			to_chat(user, span_warning("Сначала откройте панель синтетика отвёрткой."))
+		if(!synth_head_panel_open)
+			to_chat(user, span_warning("Сначала откройте панель ключей на голове отвёрткой."))
+			return TRUE
+		if(check_zone(user.zone_selected) != BODY_ZONE_HEAD)
+			to_chat(user, span_warning("Нужно целиться в голову."))
+			return TRUE
+		if(!get_location_accessible(src, BODY_ZONE_HEAD))
+			to_chat(user, span_warning("Экипировка закрывает доступ к панели ключей."))
 			return TRUE
 		install_synth_head_key(I, user)
 		return TRUE
@@ -1744,6 +1754,12 @@ Mark this mob, then navigate to the preferences of the client you desire and cal
 	if(istype(I, /obj/item/stock_parts/cell) && battery_panel_open)
 		if(user == src)
 			to_chat(user, span_warning("Вы не можете заменить батарею в себе - нужна помощь другого персонажа."))
+			return TRUE
+		if(check_zone(user.zone_selected) != BODY_ZONE_CHEST)
+			to_chat(user, span_warning("Нужно целиться в грудь."))
+			return TRUE
+		if(!get_location_accessible(src, BODY_ZONE_CHEST))
+			to_chat(user, span_warning("Экипировка закрывает доступ к панели батареи."))
 			return TRUE
 		install_synth_battery(I, user)
 		return TRUE
@@ -1777,13 +1793,27 @@ Mark this mob, then navigate to the preferences of the client you desire and cal
 /mob/living/carbon/human/proc/handle_synth_alt_extraction(mob/user)
 	if(!isrobotic(src) || !user)
 		return FALSE
+	if(lying && length(surgeries))
+		return FALSE
 	if(battery_panel_open && synth_battery)
 		if(user == src)
 			to_chat(user, span_warning("Вы не можете вытащить батарею из себя - нужна помощь другого персонажа."))
 			return TRUE
+		if(check_zone(user.zone_selected) != BODY_ZONE_CHEST)
+			to_chat(user, span_warning("Нужно целиться в грудь."))
+			return TRUE
+		if(!get_location_accessible(src, BODY_ZONE_CHEST))
+			to_chat(user, span_warning("Экипировка закрывает доступ к панели батареи."))
+			return TRUE
 		remove_synth_battery(user)
 		return TRUE
 	if(synth_head_panel_open && synth_radio && length(synth_radio.keyslots))
+		if(check_zone(user.zone_selected) != BODY_ZONE_HEAD)
+			to_chat(user, span_warning("Нужно целиться в голову."))
+			return TRUE
+		if(!get_location_accessible(src, BODY_ZONE_HEAD))
+			to_chat(user, span_warning("Экипировка закрывает доступ к панели ключей."))
+			return TRUE
 		remove_synth_head_keys(user)
 		return TRUE
 	return FALSE
@@ -1833,6 +1863,34 @@ Mark this mob, then navigate to the preferences of the client you desire and cal
 /mob/living/carbon/human/proc/install_synth_battery(obj/item/stock_parts/cell/new_cell, mob/user, silent = FALSE)
 	if(!new_cell || QDELETED(new_cell))
 		return FALSE
+	var/obj/item/synthetic_module/power_storage/modular_power = get_modular_power_storage_item()
+	if(!modular_power && get_synthetic_body())
+		if(!silent && user)
+			to_chat(user, span_warning("В модульном корпусе нет модуля хранения энергии."))
+		return FALSE
+	if(modular_power)
+		if(modular_power.cell && QDELETED(modular_power.cell))
+			modular_power.cell = null
+		if(modular_power.cell)
+			if(!silent)
+				to_chat(user, span_warning("В [src] уже установлена батарея. Сначала извлеките её Альт+ПКМ."))
+			return FALSE
+		if(user)
+			if(!user.transferItemToLoc(new_cell, modular_power))
+				return FALSE
+		else
+			new_cell.forceMove(modular_power)
+		modular_power.cell = new_cell
+		synth_battery = new_cell
+		sync_synth_nutrition()
+		new_cell.update_icon()
+		refresh_synth_battery_state()
+		if(!silent)
+			visible_message(
+				span_notice("[user] вставляет [new_cell] в панель [src]."),
+				span_notice("Вы вставляете [new_cell] в панель [src]."),
+			)
+		return TRUE
 	if(synth_battery)
 		if(!silent)
 			to_chat(user, span_warning("В [src] уже установлена батарея. Сначала извлеките её Альт+ПКМ."))
@@ -1858,6 +1916,30 @@ Mark this mob, then navigate to the preferences of the client you desire and cal
 		if(!silent)
 			to_chat(user, span_warning("Вы не можете вытащить батарею из себя - нужна помощь другого персонажа."))
 		return FALSE
+	var/obj/item/synthetic_module/power_storage/modular_power = get_modular_power_storage_item()
+	if(!modular_power && get_synthetic_body())
+		if(!silent && user)
+			to_chat(user, span_warning("В модульном корпусе нет модуля хранения энергии."))
+		return FALSE
+	if(modular_power)
+		var/obj/item/stock_parts/cell/modular_cell = modular_power.cell
+		if(!modular_cell || QDELETED(modular_cell))
+			if(!silent)
+				to_chat(user, span_warning("В панели [src] нет батареи."))
+			return FALSE
+		set_nutrition(0)
+		modular_power.cell = null
+		synth_battery = null
+		modular_cell.update_icon()
+		refresh_synth_battery_state()
+		if(user && !user.put_in_active_hand(modular_cell))
+			modular_cell.forceMove(drop_location())
+		if(!silent)
+			visible_message(
+				span_notice("[user] извлекает [modular_cell] из панели [src]."),
+				span_notice("Вы извлекаете [modular_cell] из панели [src]."),
+			)
+		return TRUE
 	var/obj/item/stock_parts/cell/cell = synth_battery
 	if(!cell)
 		if(!silent)

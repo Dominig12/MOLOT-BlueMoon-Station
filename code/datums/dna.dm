@@ -471,10 +471,16 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 			new_race = mrace
 		else
 			return
+		if(ishuman(src))
+			var/mob/living/carbon/human/synthetic_pre_change = src
+			synthetic_pre_change.prepare_synthetic_profile_change(new_race)
 		dna.species.on_species_loss(src, new_race, pref_load)
 		var/datum/species/old_species = dna.species
 		dna.species = new_race
 		dna.species.on_species_gain(src, old_species, pref_load)
+		if(ishuman(src))
+			var/mob/living/carbon/human/synthetic_post_change = src
+			synthetic_post_change.finish_synthetic_profile_change()
 		if(ishuman(src))
 
 			var/datum/language_holder/lang_holder = new

@@ -14,6 +14,8 @@
 	if(!ishuman(C))
 		return
 	var/mob/living/carbon/human/H = C
+	if(H.has_modular_power_storage_battery())
+		return
 	QDEL_NULL(H.synth_battery)
 	H.set_nutrition(0)
 	H.battery_panel_open = FALSE
@@ -106,6 +108,8 @@
 	var/download_speed = 1
 	var/download_error = ""
 	var/obj/item/modular_computer/synth_internal/virtual_computer
+	// Проверка под нагрузкой идёт дольше одного ui_act; второй запуск запрещён.
+	var/synthetic_test_running = FALSE
 
 /datum/action/innate/synth_system/Destroy()
 	QDEL_LIST(installed_apps)
@@ -170,6 +174,13 @@
 	if(status != "ok" && status != "damaged")
 		return FALSE
 	return !!SSnetworks.station_network?.check_function(NTNET_SOFTWAREDOWNLOAD)
+
+/datum/action/innate/synth_system/proc/get_synthetic_body_control_action(mob/living/carbon/human/H)
+	if(!H || !H.actions || !length(H.actions))
+		return null
+	for(var/datum/action/innate/synthetic_body_control/body_action in H.actions)
+		return body_action
+	return null
 
 /datum/action/innate/synth_system/proc/get_used_storage()
 	. = 0
@@ -332,6 +343,120 @@
 				"icon" = icon2base64html(K, sourceonly = TRUE),
 				"tokens" = tokens.Join(", "),
 			))
+	var/datum/synthetic_body/synthetic_body = H?.get_synthetic_body()
+	if(!synthetic_body)
+		data["synthetic"] = list("available" = FALSE)
+	else
+		var/list/synthetic = list()
+		synthetic["available"] = TRUE
+		synthetic["test_running"] = synthetic_test_running
+		var/datum/synthetic_interaction/diagnostics_query/diagnostics_query = new()
+		SEND_SIGNAL(synthetic_body, COMSIG_SYNTHETIC_REQUEST_DIAGNOSTICS, diagnostics_query)
+		synthetic["diagnostics"] = diagnostics_query.lines
+		synthetic["power_sources"] = list()
+		var/datum/synthetic_interaction/module_status_query/power_status_query = new()
+		power_status_query.capability = SYNTH_CAP_POWER_STORAGE
+		SEND_SIGNAL(synthetic_body, COMSIG_SYNTHETIC_REQUEST_MODULE_STATUSES, power_status_query)
+		for(var/datum/synthetic_module_status/power_status as anything in power_status_query.statuses)
+			if(!power_status.has_power_cell)
+				continue
+			synthetic["power_sources"] += list(list(
+				"name" = power_status.name,
+				"charge" = round(power_status.charge, 1),
+				"capacity" = round(power_status.capacity, 1),
+			))
+		synthetic["hf_sources"] = list()
+		var/datum/synthetic_interaction/module_status_query/fluid_status_query = new()
+		fluid_status_query.capability = SYNTH_CAP_FLUID_STORAGE
+		SEND_SIGNAL(synthetic_body, COMSIG_SYNTHETIC_REQUEST_MODULE_STATUSES, fluid_status_query)
+		for(var/datum/synthetic_module_status/fluid_status as anything in fluid_status_query.statuses)
+			synthetic["hf_sources"] += list(list(
+				"name" = fluid_status.name,
+				"volume" = round(fluid_status.fluid_volume, 1),
+				"capacity" = round(fluid_status.fluid_capacity, 1),
+			))
+		var/datum/synthetic_interaction/pump_flow/flow_query = new()
+		SEND_SIGNAL(synthetic_body, COMSIG_SYNTHETIC_REQUEST_PUMP_FLOW, flow_query)
+		synthetic["pump_flow"] = round(flow_query.flow, 0.01)
+		synthetic["parts"] = list()
+		var/list/module_groups = list()
+		var/datum/synthetic_interaction/module_status_query/all_status_query = new()
+		SEND_SIGNAL(synthetic_body, COMSIG_SYNTHETIC_REQUEST_MODULE_STATUSES, all_status_query)
+		var/list/status_by_mount = list()
+		for(var/datum/synthetic_module_status/entry_status as anything in all_status_query.statuses)
+			if(entry_status.mount)
+				status_by_mount[entry_status.mount] = entry_status
+		for(var/datum/synthetic_mount/inventory_mount as anything in synthetic_body.mounts)
+			var/datum/synthetic_module_status/inventory_status = status_by_mount[inventory_mount]
+			if(!inventory_status)
+				continue
+			var/obj/item/bodypart/inventory_part = inventory_mount.get_bodypart()
+			if(!inventory_part)
+				continue
+			var/inventory_zone = inventory_part.body_zone
+			if(!module_groups[inventory_zone])
+				module_groups[inventory_zone] = list(
+					"zone" = inventory_zone,
+					"name" = inventory_part.ru_name_capital,
+					"modules" = list(),
+				)
+			var/module_state = ""
+			if(SYNTH_CAP_ACTUATION in inventory_status.capabilities)
+				module_state = inventory_status.ready ? "готов" : "не готов"
+			else if(SYNTH_CAP_VALVE in inventory_status.capabilities)
+				module_state = inventory_status.enabled ? "открыт" : "закрыт"
+			module_groups[inventory_zone]["modules"] += list(list(
+				"mount" = inventory_mount.name,
+				"module" = inventory_status.name,
+				"state" = module_state,
+			))
+		for(var/group_zone in module_groups)
+			synthetic["parts"] += module_groups[group_zone]
+		synthetic["valves"] = list()
+		var/datum/synthetic_interaction/module_status_query/valve_status_query = new()
+		valve_status_query.capability = SYNTH_CAP_VALVE
+		SEND_SIGNAL(synthetic_body, COMSIG_SYNTHETIC_REQUEST_MODULE_STATUSES, valve_status_query)
+		for(var/datum/synthetic_module_status/valve_status as anything in valve_status_query.statuses)
+			var/datum/synthetic_mount/valve_mount = valve_status.mount
+			if(!valve_mount)
+				continue
+			var/obj/item/bodypart/valve_part = valve_mount.get_bodypart()
+			var/valve_consequence
+			if(!valve_status.enabled)
+				valve_consequence = "Поток HF в ветвь не поступает; после открытия он возобновится."
+			else if(valve_part && (valve_part.body_part == LEG_LEFT || valve_part.body_part == LEG_RIGHT))
+				valve_consequence = "Потеря опоры · течь прекратится."
+			else if(valve_part && (valve_part.body_part == ARM_LEFT || valve_part.body_part == ARM_RIGHT))
+				valve_consequence = "Потеря привода руки · течь прекратится."
+			else
+				valve_consequence = "Привод ветви остановится · течь прекратится."
+			synthetic["valves"] += list(list(
+				"id" = valve_mount.id,
+				"location" = valve_part ? valve_part.ru_name_v : "неизвестной конечности",
+				"open" = valve_status.enabled,
+				"controllable" = SEND_SIGNAL(synthetic_body, COMSIG_SYNTHETIC_REQUEST_CONTROL, valve_mount) ? TRUE : FALSE,
+				"consequence" = valve_consequence,
+			))
+		synthetic["tests"] = list()
+		var/datum/action/innate/synthetic_body_control/body_action = get_synthetic_body_control_action(H)
+		if(body_action)
+			for(var/datum/synthetic_module_status/hydraulic_status as anything in body_action.get_hydraulic_test_statuses(synthetic_body))
+				var/datum/synthetic_mount/hydraulic_mount = hydraulic_status.mount
+				if(hydraulic_mount)
+					synthetic["tests"] += list(list(
+						"id" = hydraulic_mount.id,
+						"type" = "hydraulic",
+						"label" = body_action.get_hydraulic_test_label(hydraulic_status),
+					))
+			for(var/datum/synthetic_module_status/electric_status as anything in body_action.get_electric_test_statuses(synthetic_body))
+				var/datum/synthetic_mount/electric_mount = electric_status.mount
+				if(electric_mount)
+					synthetic["tests"] += list(list(
+						"id" = electric_mount.id,
+						"type" = "electric",
+						"label" = body_action.get_electric_test_label(electric_status),
+					))
+		data["synthetic"] = synthetic
 	return data
 
 /datum/action/innate/synth_system/ui_act(action, params, datum/tgui/ui)
@@ -400,7 +525,99 @@
 			if(action == "command" && !R.command)
 				return TRUE
 			return R.ui_act(action, params, ui)
+		if("synthetic_refresh")
+			SStgui.update_uis(src)
+			return TRUE
+		if("synthetic_valve_toggle")
+			var/datum/synthetic_body/valve_body = H.get_synthetic_body()
+			if(!valve_body || H.stat != CONSCIOUS || H.incapacitated(ignore_restraints = TRUE, ignore_grab = TRUE))
+				return TRUE
+			var/valve_mount_id = params["id"]
+			if(!istext(valve_mount_id))
+				return TRUE
+			var/datum/synthetic_mount/valve_mount = valve_body.mounts[valve_mount_id]
+			if(!valve_mount)
+				return TRUE
+			var/datum/synthetic_module/valve = valve_mount.get_module()
+			if(!istype(valve, /datum/synthetic_module/valve))
+				return TRUE
+			var/datum/synthetic_interaction/valve_toggle/toggle = new()
+			toggle.valve = valve
+			SEND_SIGNAL(valve_body, COMSIG_SYNTHETIC_REQUEST_TOGGLE_VALVE, toggle)
+			if(!toggle.handled || !toggle.toggled)
+				return TRUE
+			var/obj/item/bodypart/valve_part = toggle.mount?.get_bodypart()
+			var/valve_location = valve_part ? valve_part.ru_name_v : "неизвестной конечности"
+			if(toggle.open)
+				to_chat(H, span_notice("Клапан в [valve_location] открыт."))
+			else
+				to_chat(H, span_notice("Клапан в [valve_location] закрыт. Ветвь изолирована; привод и утечка этой конечности остановятся."))
+			SStgui.update_uis(src)
+			return TRUE
+		if("synthetic_test_start")
+			var/datum/synthetic_body/test_body = H.get_synthetic_body()
+			if(!test_body || !H.client || H.stat != CONSCIOUS || H.incapacitated(ignore_restraints = TRUE, ignore_grab = TRUE))
+				return TRUE
+			var/test_mount_id = params["id"]
+			var/test_type = params["test"]
+			if(!istext(test_mount_id) || !istext(test_type))
+				return TRUE
+			var/datum/synthetic_mount/test_mount = test_body.mounts[test_mount_id]
+			if(!test_mount)
+				return TRUE
+			var/datum/synthetic_module/test_module = test_mount.get_module()
+			var/datum/action/innate/synthetic_body_control/body_action = get_synthetic_body_control_action(H)
+			if(!body_action)
+				return TRUE
+			if(synthetic_test_running)
+				return TRUE
+			if(test_type == "hydraulic")
+				var/datum/synthetic_module/hydraulic_drive/hydraulic_drive = astype(test_module, /datum/synthetic_module/hydraulic_drive)
+				if(!hydraulic_drive)
+					return TRUE
+				var/datum/synthetic_interaction/drive_query/hydraulic_test_query = new()
+				hydraulic_test_query.part = test_mount.get_bodypart()
+				hydraulic_test_query.require_line_test = TRUE
+				hydraulic_test_query.require_not_thermal_damage = TRUE
+				SEND_SIGNAL(test_body, COMSIG_SYNTHETIC_REQUEST_HYDRAULIC_DRIVE, hydraulic_test_query)
+				if(!(hydraulic_drive in hydraulic_test_query.drives))
+					return TRUE
+				synthetic_test_running = TRUE
+				INVOKE_ASYNC(src, PROC_REF(run_synthetic_body_test), H, H.client, test_body, test_body.revision, hydraulic_drive, test_type)
+			else if(test_type == "electric")
+				var/datum/synthetic_module/electric_drive/electric_drive = astype(test_module, /datum/synthetic_module/electric_drive)
+				if(!electric_drive)
+					return TRUE
+				var/datum/synthetic_interaction/drive_query/electric_test_query = new()
+				electric_test_query.part = test_mount.get_bodypart()
+				electric_test_query.require_insulation_test = TRUE
+				electric_test_query.require_not_thermal_damage = TRUE
+				SEND_SIGNAL(test_body, COMSIG_SYNTHETIC_REQUEST_ELECTRIC_DRIVE, electric_test_query)
+				if(!(electric_drive in electric_test_query.drives))
+					return TRUE
+				synthetic_test_running = TRUE
+				INVOKE_ASYNC(src, PROC_REF(run_synthetic_body_test), H, H.client, test_body, test_body.revision, electric_drive, test_type)
+			else
+				return TRUE
+			SStgui.update_uis(src)
+			return TRUE
 	return FALSE
+
+/datum/action/innate/synth_system/proc/run_synthetic_body_test(mob/living/carbon/human/H, client/acting_client, datum/synthetic_body/body, revision, datum/synthetic_module/drive, test_type)
+	if(H && !QDELETED(H) && body && !QDELETED(body) && drive && !QDELETED(drive))
+		var/datum/action/innate/synthetic_body_control/body_action = get_synthetic_body_control_action(H)
+		if(body_action)
+			if(test_type == "hydraulic")
+				var/datum/synthetic_module/hydraulic_drive/hydraulic_drive = astype(drive, /datum/synthetic_module/hydraulic_drive)
+				if(hydraulic_drive)
+					body_action.perform_hydraulic_line_test(H, acting_client, body, revision, hydraulic_drive)
+			else if(test_type == "electric")
+				var/datum/synthetic_module/electric_drive/electric_drive = astype(drive, /datum/synthetic_module/electric_drive)
+				if(electric_drive)
+					body_action.perform_electric_insulation_test(H, acting_client, body, revision, electric_drive)
+	synthetic_test_running = FALSE
+	if(owner && !QDELETED(owner) && owner.client && !QDELETED(src))
+		SStgui.update_uis(src)
 
 /**
  * Виртуальный вычислитель для запуска приложений, установленных в голове синтетика.

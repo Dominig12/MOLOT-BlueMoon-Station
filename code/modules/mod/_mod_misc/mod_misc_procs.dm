@@ -243,6 +243,8 @@
 	var/datum/species/protean/species = dna?.species
 	if(istype(species) && species.handle_item(src, I, user))
 		return TRUE
+	if(handle_synthetic_module_interaction(I, user))
+		return STOP_ATTACK_PROC_CHAIN
 	if(handle_synth_battery_interaction(I, user))
 		return STOP_ATTACK_PROC_CHAIN
 	. = ..()

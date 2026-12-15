@@ -201,7 +201,6 @@
 #define SYNTH_INTEGRATION_COOLANT_PENALTY 0.4				//Integrating coolant is multiplied with this for calculation of impact on passive cooling.
 #define SYNTH_INTEGRATION_COOLANT_CAP 0.25					//Integrating coolant is capped at counting as current_blood * this number. This is so you can't just run on salglu or whatever.
 #define SYNTH_COLD_OFFSET -125								//How much colder temps Synths can tolerate. Used in their species.
-
 #define BODYTEMP_NORMAL						310.15			//The natural temperature for a body
 #define BODYTEMP_AUTORECOVERY_DIVISOR		11		//This is the divisor which handles how much of the temperature difference between the current body temperature and 310.15K (optimal temperature) humans auto-regenerate each tick. The higher the number, the slower the recovery. This is applied each tick, so long as the mob is alive.
 #define BODYTEMP_AUTORECOVERY_MINIMUM		12		//Minimum amount of kelvin moved toward 310K per tick. So long as abs(310.15 - bodytemp) is more than 50.
@@ -213,6 +212,12 @@
 #define BODYTEMP_HEAT_DAMAGE_LIMIT			(BODYTEMP_NORMAL + 20) // The limit the human body can take before it starts taking damage from heat. //CITADEL EDIT to 20
 #define BODYTEMP_COLD_DAMAGE_LIMIT			(BODYTEMP_NORMAL - 50) // The limit the human body can take before it starts taking damage from coldness.
 #define BODYTEMP_FROZEN_THRESHOLD		154		//Below this temperature, dead body tissue stops taking cold damage (effectively frozen/preserved)
+// Перегрев приводов: 45 °C — раннее предупреждение, 50 °C — снятие готовности,
+// 40 °C — восстановление, порог теплового повреждения тела — стойкое повреждение.
+#define SYNTH_ACTUATOR_HEAT_WARNING_TEMP (T20C + 25)
+#define SYNTH_ACTUATOR_OVERHEAT_TEMP (T20C + 30)
+#define SYNTH_ACTUATOR_RECOVERY_TEMP (T20C + 20)
+#define SYNTH_ACTUATOR_THERMAL_DAMAGE_TEMP BODYTEMP_HEAT_DAMAGE_LIMIT
 
 /// Passive heat exchange / temp HUD: standing under freezing spray behaves like icy water, not like the hallway's air temperature.
 #define SHOWER_FREEZING_LOCAL_TEMP (T0C - 10)

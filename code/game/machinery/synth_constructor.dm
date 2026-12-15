@@ -1611,6 +1611,8 @@
 	var/turf/output_turf = drop_location()
 	var/mob/living/carbon/human/assembled = new(output_turf)
 	assembled.gender = selected_gender
+	// Активируем модульное тело после замены загруженных частей и установки ячейки.
+	assembled.AddComponent(/datum/component/synthetic_body_deferral)
 	assembled.set_species(/datum/species/ipc)
 	// Вид уже дал стандартную ячейку - заменяем её загруженным аккумулятором, если он есть.
 	if(loaded_cell)
@@ -1683,6 +1685,10 @@
 	assembled.update_body_parts()
 	apply_genital_configuration(assembled)
 	assembled.updatehealth()
+	var/datum/component/synthetic_body_deferral/synthetic_deferral = assembled.GetComponent(/datum/component/synthetic_body_deferral)
+	if(synthetic_deferral)
+		qdel(synthetic_deferral)
+	assembled.activate_modular_synthetic_body()
 
 	if(spawn_as_ghost_role)
 		assembled.death()

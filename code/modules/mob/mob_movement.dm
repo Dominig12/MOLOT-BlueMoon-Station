@@ -101,6 +101,9 @@
 
 	if(!mob.Process_Spacemove(direction))
 		return FALSE
+	// Модульное тело проверяет суммарную стоимость шага до движения.
+	if(SEND_SIGNAL(L, COMSIG_SYNTHETIC_STEP_AFFORD_CHECK) & (SYNTH_STEP_NO_ENERGY | SYNTH_STEP_OVERHEAT))
+		return FALSE
 	//We are now going to move
 	var/datum/fractional_movement_schedule/step_schedule = fractional_movement
 	if(step_schedule)

@@ -1483,6 +1483,10 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	// Смена вида не должна увидеть временно пустой выбор и пересоздать повреждённую анатомию.
 	character.dna.features["innate_features"] = valid_innate_features()
 
+	// Активация модульного тела ждёт конца применения внешности: ниже конечности могут быть заменены.
+	var/datum/component/synthetic_body_deferral/existing_synthetic_deferral = character.GetComponent(/datum/component/synthetic_body_deferral)
+	if(!existing_synthetic_deferral)
+		character.AddComponent(/datum/component/synthetic_body_deferral)
 	character.set_species(chosen_species, icon_update = FALSE, pref_load = TRUE)
 	if(character.dna.species.can_choose_blood_type() && (blood_type in GLOB.regular_bloods))
 		character.dna.set_blood_type(blood_type)
@@ -1575,6 +1579,11 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	if(icon_updates)
 		character.update_body()
 		character.update_hair()
+	if(!existing_synthetic_deferral)
+		var/datum/component/synthetic_body_deferral/synthetic_deferral = character.GetComponent(/datum/component/synthetic_body_deferral)
+		if(synthetic_deferral)
+			qdel(synthetic_deferral)
+	character.finish_synthetic_profile_change()
 
 /datum/preferences/proc/copy_appearance_to(mob/living/carbon/human/character, icon_updates = 1)
 	var/list/original_features = features
@@ -1622,6 +1631,9 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 			new_limb.replace_limb(character)
 		qdel(old_part)
 	apply_amputation_paralysis(character)
+	var/datum/synthetic_body/synthetic_body = character.get_synthetic_body()
+	if(synthetic_body?.layout)
+		synthetic_body.layout.install_starter_modules(character)
 
 /// Ампутация в редакторе даёт очки квирков, поэтому пришитая в раунде конечность
 /// не должна снова заработать. Вешаем несъёмный паралич (как у квирка "Парализованный"):

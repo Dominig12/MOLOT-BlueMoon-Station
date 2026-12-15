@@ -430,6 +430,8 @@ BLUEMOON - mechanical_erp_verbs_examine - REMOVAL END*/
 			else
 				msg += span_info("Ключи шифрования не установлены.\n")
 
+	msg += get_synthetic_service_panel_examine_text(user)
+
 	switch(disgust)
 		if(DISGUST_LEVEL_GROSS to DISGUST_LEVEL_VERYGROSS)	//Не он отвратительный, а ему отвратительно.
 			msg += "[t_emu] слегка неприятно.\n"	//a bit grossed out

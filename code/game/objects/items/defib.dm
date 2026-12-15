@@ -609,6 +609,9 @@
 	playsound(src, 'sound/weapons/egloves.ogg', 100, 1, -1)
 
 	var/obj/item/stock_parts/cell/cell = H.synth_battery
+	var/obj/item/synthetic_module/power_storage/modular_power = H.get_modular_power_storage_item()
+	if(modular_power && modular_power.cell == cell)
+		modular_power.cell = null
 	H.synth_battery = null
 	qdel(cell)
 	H.Jitter(200)
