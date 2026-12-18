@@ -92,11 +92,13 @@
 	RegisterSignal(computer, COMSIG_MODULAR_PDA_IMPRINT_UPDATED, PROC_REF(on_imprint_added))
 	RegisterSignal(computer, COMSIG_MODULAR_PDA_IMPRINT_RESET, PROC_REF(on_imprint_reset))
 	add_messenger(src)
+	netfabric_ensure_nodes()
 
 /datum/computer_file/program/messenger/run_program(mob/living/user)
 	. = ..()
 	if(.)
 		add_messenger(src)
+		netfabric_ensure_nodes()
 
 /datum/computer_file/program/messenger/proc/on_imprint_added(sender)
 	SIGNAL_HANDLER

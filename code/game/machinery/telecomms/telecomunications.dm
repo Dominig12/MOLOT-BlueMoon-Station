@@ -92,6 +92,7 @@ GLOBAL_LIST_EMPTY(telecomms_list)
 /obj/machinery/telecomms/Initialize(mapload)
 	. = ..()
 	GLOB.telecomms_list += src
+	netfabric_connect()
 	if(mapload && autolinkers.len)
 		return INITIALIZE_HINT_LATELOAD
 

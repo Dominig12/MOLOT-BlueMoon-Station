@@ -187,51 +187,46 @@ Nothing else in the console has ID requirements.
 			. += span_notice("Оплаченные исследования поднимают на бирже акции [jointext(rising, ", ")].")
 
 /obj/machinery/computer/rdconsole/proc/research_node(id, mob/user)
-	if(!stored_research)	//BLUEMOON ADD: консоль без подключённой сети
+	var/datum/techweb/techweb = stored_research
+	if(!istype(techweb))	//BLUEMOON ADD: консоль без подключённой сети
 		say("База данных исследований не подключена! Подключите консоль мультитулом от РнД-сервера.")
 		return FALSE
-	if(!stored_research.available_nodes[id] || stored_research.researched_nodes[id])
-		say("Node unlock failed: Either already researched or not available!")
+	if(!netfabric_valid_identifier(id))
+		say("Некорректный идентификатор технологии.")
+		return FALSE
+	if(!techweb.available_nodes[id] || techweb.researched_nodes[id])
+		say("Технология уже исследована или недоступна.")
 		return FALSE
 	var/datum/techweb_node/TN = SSresearch.techweb_node_by_id(id)
 	if(!istype(TN))
-		say("Node unlock failed: Unknown error.")
+		say("Неизвестная технология.")
 		return FALSE
-	var/list/price = TN.get_price(stored_research)
-	if(stored_research.can_afford(price))
-		investigate_log("[key_name(user)] researched [id]([json_encode(price)]) on techweb id [stored_research.id].", INVESTIGATE_RESEARCH)
-		if(stored_research == SSresearch.science_tech)
-			SSblackbox.record_feedback("associative", "science_techweb_unlock", 1, list("id" = "[id]", "name" = TN.display_name, "price" = "[json_encode(price)]", "time" = SQLtime()))
-		var/node_points = econ_node_points(TN, stored_research)
-		if(stored_research.research_node_id(id))
-			SSresearch.on_node_researched(id, stored_research)	// Отправка id на упаковку
-			if(stored_research.pays_research_bounty)
-				SSeconomy.record_work(ACCOUNT_SCI, WORK_SCI_NODE, node_points / ECON_NODE_POINTS_UNIT, user, memo = "Исследование: [TN.display_name]")
-			SEND_GLOBAL_SIGNAL(COMSIG_GLOB_RESEARCH_NODE_UNLOCKED, id)	// Запрос синхронизации печатной машинерии с облаком
-			say("Successfully researched [TN.display_name].")
-			var/logname = "Unknown"
-			if(isAI(user))
-				logname = "AI: [user.name]"
-			if(iscarbon(user))
-				var/obj/item/card/id/idcard = user.get_active_held_item()
-				if(istype(idcard))
-					logname = "User: [idcard.registered_name]"
-			if(ishuman(user))
-				var/mob/living/carbon/human/H = user
-				var/obj/item/I = H.wear_id
-				if(istype(I))
-					var/obj/item/card/id/ID = I.GetID()
-					if(istype(ID))
-						logname = "User: [ID.registered_name]"
-			var/i = stored_research.research_logs.len
-			stored_research.research_logs += null
-			stored_research.research_logs[++i] = list(TN.display_name, price["General Research"], logname, "[get_area(src)] ([src.x],[src.y],[src.z])")
-			return TRUE
-		else
-			say("Failed to research node: Internal database error!")
-			return FALSE
-	say("Not enough research points...")
-	return FALSE
+	var/list/price = TN.get_price(techweb)
+	if(!techweb.can_afford(price))
+		say("Недостаточно очков исследований.")
+		return FALSE
+	var/obj/machinery/rnd/server/server = netfabric_research_server()
+	if(!server)
+		say("Нет доступного исследовательского сервера для этой сети.")
+		return FALSE
+	if(isliving(user))
+		var/mob/living/living_user = user
+		add_fingerprint(living_user)
+	netfabric_last_operator = ismob(user) ? WEAKREF(user) : null
+	var/datum/weakref/user_ref = ismob(user) ? WEAKREF(user) : null
+	var/idempotency_key = netfabric_safe_key("rnd", "[REF(src)]|[id]|[world.time]|[rand(1,1000000)]")
+	var/correlation = netfabric_send(
+		server,
+		"research_node",
+		list("node_id" = id),
+		CALLBACK(src, PROC_REF(netfabric_on_research_result), user_ref),
+		NETFABRIC_DEFAULT_TIMEOUT_TICKS,
+		NETFABRIC_DEFAULT_TTL,
+		idempotency_key)
+	if(!correlation)
+		say("Не удалось отправить запрос исследовательскому серверу.")
+		return FALSE
+	return TRUE
 
 /obj/machinery/computer/rdconsole/on_deconstruction()
 	if(linked_destroy)

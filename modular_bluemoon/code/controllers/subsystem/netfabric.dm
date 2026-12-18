@@ -1,13 +1,24 @@
-// Реестр прикладных сетевых провайдеров и фасад запросов поверх SSnetdm.
+// Реестр универсальных сетевых узлов и транспортная топология NetFabric.
+// Узлы-приёмники принадлежат самим игровым объектам; подсистема только ведёт
+// адресацию, секторные шлюзы, межсекторный канал через NTNet Relay и статистику.
 SUBSYSTEM_DEF(netfabric)
 	name = "Network Fabric"
 	init_order = INIT_ORDER_NETWORKS - 1
 	flags = SS_NO_FIRE
 
-	var/list/providers_by_id = list()
-	var/list/providers_by_domain = list()
-	var/list/providers_by_service = list()
+	var/datum/netdm_node_record/hub_node
+	var/list/node_components = list()
+	var/list/gateways_by_sector = list()
 	var/list/pending_requests = list()
+	var/topology_dirty = TRUE
+	var/node_link_cost = 1
+	var/node_link_latency = 1
+	var/node_link_bytes = 64
+	var/node_link_queue = 4096
+	var/gateway_link_cost = 1
+	var/gateway_link_latency = 1
+	var/gateway_link_bytes = 64
+	var/gateway_link_queue = 4096
 	var/total_requests = 0
 	var/completed_requests = 0
 	var/rejected_requests = 0
@@ -15,174 +26,251 @@ SUBSYSTEM_DEF(netfabric)
 
 /datum/controller/subsystem/netfabric/Initialize(start_timeofday)
 	. = ..()
-	var/datum/netfabric_provider/research_provider = new /datum/netfabric_provider/research
-	if(!register_provider(research_provider))
-		qdel(research_provider)
-	var/datum/netfabric_provider/ntnet_provider = new /datum/netfabric_provider/ntnet
-	if(!register_provider(ntnet_provider))
-		qdel(ntnet_provider)
+	if(!isnull(SSnetdm))
+		hub_node = SSnetdm.create_node(TRUE, "netfabric:backbone", null, null)
+	topology_dirty = TRUE
 	return .
 
 /datum/controller/subsystem/netfabric/Shutdown()
-	for(var/id in providers_by_id.Copy())
-		var/datum/netfabric_provider/provider = providers_by_id[id]
-		if(provider)
-			unregister_provider(provider)
 	pending_requests.Cut()
+	node_components.Cut()
+	gateways_by_sector.Cut()
+	hub_node = null
 	return ..()
 
 /datum/controller/subsystem/netfabric/Destroy()
-	for(var/id in providers_by_id.Copy())
-		var/datum/netfabric_provider/provider = providers_by_id[id]
-		if(provider)
-			unregister_provider(provider)
-	providers_by_id.Cut()
-	providers_by_domain.Cut()
-	providers_by_service.Cut()
 	pending_requests.Cut()
+	node_components.Cut()
+	gateways_by_sector.Cut()
+	hub_node = null
 	return ..()
 
 /datum/controller/subsystem/netfabric/stat_entry(msg)
-	msg = "providers:[length(providers_by_id)] pending:[length(pending_requests)] req:[total_requests]"
+	msg = "nodes:[length(node_components)] sectors:[length(gateways_by_sector)] pending:[length(pending_requests)] req:[total_requests]"
 	return ..()
 
-/datum/controller/subsystem/netfabric/proc/register_provider(datum/netfabric_provider/provider)
-	if(!istype(provider) || provider.registered || QDELETED(provider))
+/datum/controller/subsystem/netfabric/proc/register_component(datum/component/netfabric_node/component)
+	if(!istype(component) || !component.active || !component.node || isnull(SSnetdm))
 		return FALSE
-	if(!provider.configured)
-		if(!provider.configure())
-			return FALSE
-		provider.configured = TRUE
-	if(!netfabric_valid_identifier(provider.id))
+	if(!SSnetdm.is_active_node(component.node))
 		return FALSE
-	if(!netfabric_valid_identifier(provider.domain, NETFABRIC_MAX_DOMAIN_LENGTH))
+	var/node_key = "[component.node.id]"
+	var/datum/component/netfabric_node/existing = node_components[node_key]
+	if(existing && existing != component)
 		return FALSE
-	if(!netfabric_valid_identifier(provider.version, NETFABRIC_MAX_DOMAIN_LENGTH))
-		return FALSE
-	var/effective_name = provider.get_effective_service_name()
-	if(!netfabric_valid_identifier(effective_name))
-		return FALSE
-	provider.service_name = effective_name
-	if(providers_by_id[provider.id] || providers_by_service[provider.service_name])
-		return FALSE
-	if(!provider.activate())
-		provider.deactivate()
-		return FALSE
-	provider.registered = TRUE
-	providers_by_id[provider.id] = provider
-	var/list/domain_providers = providers_by_domain[provider.domain]
-	if(!islist(domain_providers))
-		domain_providers = list()
-		providers_by_domain[provider.domain] = domain_providers
-	domain_providers[provider.id] = provider
-	providers_by_service[provider.service_name] = provider
+	node_components[node_key] = component
+	topology_dirty = TRUE
 	return TRUE
 
-/datum/controller/subsystem/netfabric/proc/forget_provider(datum/netfabric_provider/provider)
-	if(!istype(provider))
+/datum/controller/subsystem/netfabric/proc/unregister_component(datum/component/netfabric_node/component)
+	if(!istype(component))
 		return FALSE
-	if(providers_by_id[provider.id] == provider)
-		providers_by_id.Remove(provider.id)
-	if(providers_by_service[provider.service_name] == provider)
-		providers_by_service.Remove(provider.service_name)
-	var/list/domain_providers = providers_by_domain[provider.domain]
-	if(islist(domain_providers))
-		domain_providers.Remove(provider.id)
-		if(!length(domain_providers))
-			providers_by_domain.Remove(provider.domain)
-	provider.registered = FALSE
+	if(component.node)
+		var/node_key = "[component.node.id]"
+		if(node_components[node_key] == component)
+			node_components.Remove(node_key)
+		if(!isnull(SSnetdm) && SSnetdm.is_active_node(component.node))
+			SSnetdm.remove_node(component.node)
+	topology_dirty = TRUE
 	return TRUE
 
-/datum/controller/subsystem/netfabric/proc/unregister_provider(provider_or_id)
-	var/datum/netfabric_provider/provider = resolve_provider(provider_or_id)
-	if(!provider)
-		return FALSE
-	provider.deactivate()
-	forget_provider(provider)
-	qdel(provider)
-	return TRUE
+/datum/controller/subsystem/netfabric/proc/get_component_for_node(datum/netdm_node_record/node)
+	if(!istype(node))
+		return null
+	var/datum/component/netfabric_node/component = node_components["[node.id]"]
+	if(!component || component.node != node || !component.is_connected())
+		return null
+	return component
 
-/datum/controller/subsystem/netfabric/proc/resolve_provider(provider_or_id)
-	if(istype(provider_or_id, /datum/netfabric_provider))
-		var/datum/netfabric_provider/provider = provider_or_id
-		return providers_by_id[provider.id] == provider ? provider : null
-	if(istext(provider_or_id))
-		return providers_by_id[provider_or_id]
+/datum/controller/subsystem/netfabric/proc/resolve_target_component(datum/target)
+	if(isnull(target) || QDELETED(target))
+		return null
+	if(istype(target, /datum/component/netfabric_node))
+		var/datum/component/netfabric_node/component = target
+		return component.is_connected() ? component : null
+	if(istype(target, /datum/netdm_node_record))
+		var/datum/netdm_node_record/node = target
+		return get_component_for_node(node)
+	if(istype(target, /datum))
+		var/datum/owner = target
+		var/datum/component/netfabric_node/component = owner.netfabric_component()
+		return component && component.is_connected() ? component : null
 	return null
 
-/datum/controller/subsystem/netfabric/proc/get_provider(provider_id)
-	return providers_by_id[provider_id]
+/datum/controller/subsystem/netfabric/proc/mark_topology_dirty()
+	topology_dirty = TRUE
 
-/datum/controller/subsystem/netfabric/proc/get_provider_by_service(service_name)
-	return providers_by_service[service_name]
+/datum/controller/subsystem/netfabric/proc/ensure_sector_gateway(sector_key)
+	if(!istext(sector_key) || !length(sector_key) || isnull(SSnetdm))
+		return null
+	var/datum/netdm_node_record/gateway = gateways_by_sector[sector_key]
+	if(gateway && SSnetdm.is_active_node(gateway))
+		return gateway
+	gateway = SSnetdm.create_node(TRUE, copytext("netfabric:sector:[sector_key]", 1, 4097), null, null)
+	if(!gateway)
+		return null
+	gateways_by_sector[sector_key] = gateway
+	return gateway
 
-/datum/controller/subsystem/netfabric/proc/get_providers(domain = null)
-	if(isnull(domain))
-		return providers_by_id.Copy()
-	var/list/domain_providers = providers_by_domain[domain]
-	return islist(domain_providers) ? domain_providers.Copy() : list()
+/datum/controller/subsystem/netfabric/proc/sector_uplink_available(sector_key)
+	if(!istext(sector_key) || !length(sector_key))
+		return FALSE
+	if(isnull(SSnetworks) || isnull(SSnetworks.station_network))
+		return FALSE
+	var/list/relays = SSnetworks.station_network.relays
+	if(!islist(relays))
+		return FALSE
+	for(var/obj/machinery/ntnet_relay/relay as anything in relays)
+		if(QDELETED(relay) || !relay.is_operational())
+			continue
+		var/turf/location = get_turf(relay)
+		if(location && netfabric_sector_key(location.z) == sector_key)
+			return TRUE
+	return FALSE
 
-/datum/controller/subsystem/netfabric/proc/attach_client(provider_or_id, datum/owner,
-	metadata = null, interfaces = null, auto_link = TRUE, track_position = TRUE,
-	medium = "wired", interface_enabled = TRUE)
-	var/datum/netfabric_provider/provider = resolve_provider(provider_or_id)
-	if(!provider)
-		return null
-	return provider.bind_owner(owner, metadata, interfaces, auto_link, track_position,
-		medium, interface_enabled)
+/datum/controller/subsystem/netfabric/proc/connect_link_if_missing(datum/netdm_node_record/from_node,
+	datum/netdm_node_record/to_node, cost, latency, bytes_per_tick, queue_bytes)
+	if(!from_node || !to_node || isnull(SSnetdm))
+		return FALSE
+	if(!SSnetdm.is_active_node(from_node) || !SSnetdm.is_active_node(to_node))
+		return FALSE
+	var/link_key = "[from_node.id]>[to_node.id]"
+	if(!isnull(SSnetdm.links[link_key]))
+		return FALSE
+	return !isnull(SSnetdm.connect_nodes(from_node, to_node, cost, latency, bytes_per_tick, queue_bytes))
 
-/datum/controller/subsystem/netfabric/proc/send_request(provider_or_id, source, endpoint,
-	data = list(), callback = null, timeout_ticks = NETFABRIC_DEFAULT_TIMEOUT_TICKS,
-	ttl = NETFABRIC_DEFAULT_TTL, idempotency_key = null)
-	if(isnull(SSnetdm) || !SSnetdm.is_ready())
+/datum/controller/subsystem/netfabric/proc/disconnect_link_if_present(datum/netdm_node_record/from_node,
+	datum/netdm_node_record/to_node)
+	if(!from_node || !to_node || isnull(SSnetdm))
+		return FALSE
+	if(!SSnetdm.is_active_node(from_node) || !SSnetdm.is_active_node(to_node))
+		return FALSE
+	var/link_key = "[from_node.id]>[to_node.id]"
+	if(isnull(SSnetdm.links[link_key]))
+		return FALSE
+	return SSnetdm.disconnect_nodes(from_node, to_node)
+
+/datum/controller/subsystem/netfabric/proc/refresh_sector_uplinks()
+	if(isnull(SSnetdm) || isnull(hub_node) || !SSnetdm.is_active_node(hub_node))
+		return 0
+	var/changed = 0
+	for(var/sector_key in gateways_by_sector.Copy())
+		var/datum/netdm_node_record/gateway = gateways_by_sector[sector_key]
+		if(!gateway || !SSnetdm.is_active_node(gateway))
+			continue
+		if(sector_uplink_available(sector_key))
+			if(connect_link_if_missing(gateway, hub_node, gateway_link_cost,
+				gateway_link_latency, gateway_link_bytes, gateway_link_queue))
+				changed++
+			if(connect_link_if_missing(hub_node, gateway, gateway_link_cost,
+				gateway_link_latency, gateway_link_bytes, gateway_link_queue))
+				changed++
+		else
+			if(disconnect_link_if_present(gateway, hub_node))
+				changed++
+			if(disconnect_link_if_present(hub_node, gateway))
+				changed++
+	return changed
+
+/datum/controller/subsystem/netfabric/proc/refresh_topology(force = FALSE)
+	if(isnull(SSnetdm) || isnull(hub_node) || !SSnetdm.is_active_node(hub_node))
+		return 0
+	var/changed = 0
+	if(force || topology_dirty)
+		var/list/active_sectors = list()
+		for(var/node_key in node_components.Copy())
+			var/datum/component/netfabric_node/component = node_components[node_key]
+			if(!component || !component.active || !component.node || !SSnetdm.is_active_node(component.node))
+				node_components.Remove(node_key)
+				continue
+			component.sync_anchor()
+			var/sector_key = component.get_sector_key()
+			if(!istext(sector_key) || !length(sector_key))
+				if(istext(component.sector_key))
+					var/datum/netdm_node_record/old_gateway = gateways_by_sector[component.sector_key]
+					if(old_gateway && SSnetdm.is_active_node(old_gateway))
+						if(disconnect_link_if_present(component.node, old_gateway))
+							changed++
+						if(disconnect_link_if_present(old_gateway, component.node))
+							changed++
+					component.sector_key = null
+					changed++
+				continue
+			active_sectors[sector_key] = TRUE
+			var/datum/netdm_node_record/gateway = ensure_sector_gateway(sector_key)
+			if(component.sector_key != sector_key && istext(component.sector_key))
+				var/datum/netdm_node_record/old_gateway = gateways_by_sector[component.sector_key]
+				if(old_gateway && SSnetdm.is_active_node(old_gateway))
+					if(disconnect_link_if_present(component.node, old_gateway))
+						changed++
+					if(disconnect_link_if_present(old_gateway, component.node))
+						changed++
+				changed++
+			component.sector_key = sector_key
+			if(!gateway)
+				continue
+			if(connect_link_if_missing(component.node, gateway, node_link_cost,
+				node_link_latency, node_link_bytes, node_link_queue))
+				changed++
+			if(connect_link_if_missing(gateway, component.node, node_link_cost,
+				node_link_latency, node_link_bytes, node_link_queue))
+				changed++
+		for(var/sector_key in gateways_by_sector.Copy())
+			if(active_sectors[sector_key])
+				continue
+			var/datum/netdm_node_record/gateway = gateways_by_sector[sector_key]
+			if(gateway && SSnetdm.is_active_node(gateway))
+				SSnetdm.remove_node(gateway)
+				changed++
+			gateways_by_sector.Remove(sector_key)
+		topology_dirty = FALSE
+	changed += refresh_sector_uplinks()
+	return changed
+
+/datum/controller/subsystem/netfabric/proc/flush_topology_mutations()
+	if(isnull(SSnetdm) || !SSnetdm.synchronized)
+		return
+	var/flush_attempts = 0
+	while(length(SSnetdm.pending_mutations) && flush_attempts < 4)
+		if(!SSnetdm.flush_mutations())
+			break
+		flush_attempts++
+
+/datum/controller/subsystem/netfabric/proc/send_node_request(datum/component/netfabric_node/source_component,
+	datum/component/netfabric_node/target_component, endpoint_name, list/envelope,
+	callback = null, timeout_ticks = NETFABRIC_DEFAULT_TIMEOUT_TICKS,
+	ttl = NETFABRIC_DEFAULT_TTL)
+	if(isnull(SSnetdm) || !istype(source_component) || !istype(target_component))
 		return null
-	var/datum/netfabric_provider/provider = resolve_provider(provider_or_id)
-	if(!provider || !provider.service || !SSnetdm.is_active_service(provider.service))
-		return null
-	var/datum/netfabric_operation/operation = provider.operations[endpoint]
-	if(!operation)
-		return null
-	var/datum/netdm_node_record/source_node = resolve_source_node(source)
-	if(!source_node)
-		return null
-	var/list/envelope = netfabric_build_request(data, idempotency_key)
-	if(!envelope)
+	if(!source_component.is_connected() || !target_component.is_connected())
 		return null
 	if(!isnull(callback) && !SSnetdm.is_callback_valid(callback))
 		return null
-	var/correlation = SSnetdm.send_service_request(
+	refresh_topology()
+	flush_topology_mutations()
+	if(!SSnetdm.is_ready())
+		return null
+	var/datum/netdm_node_record/source_node = source_component.node
+	var/datum/netdm_node_record/target_node = target_component.node
+	var/correlation = SSnetdm.send_request(
 		source_node,
-		provider.service,
-		endpoint,
+		NETFABRIC_SERVICE_NAME,
+		endpoint_name,
 		envelope,
 		list(src, PROC_REF(handle_request_completion)),
 		timeout_ticks,
-		ttl)
+		ttl,
+		target_node)
 	if(!correlation)
 		return null
 	pending_requests[correlation] = list(
 		"callback" = callback,
-		"provider_id" = provider.id,
-		"endpoint" = endpoint,
+		"source_node" = "[source_node.id]",
+		"target_node" = "[target_node.id]",
+		"endpoint" = endpoint_name,
 		"created" = world.time)
 	total_requests++
 	return correlation
-
-/datum/controller/subsystem/netfabric/proc/detach_client(datum/netfabric_binding/binding)
-	if(!istype(binding))
-		return FALSE
-	return binding.disconnect()
-
-/datum/controller/subsystem/netfabric/proc/resolve_source_node(source)
-	if(istype(source, /datum/netfabric_binding))
-		var/datum/netfabric_binding/binding = source
-		if(!binding.is_connected())
-			return null
-		return binding.node
-	if(istype(source, /datum/netdm_node_record))
-		var/datum/netdm_node_record/node = source
-		return SSnetdm.is_active_node(node) ? node : null
-	return null
 
 /datum/controller/subsystem/netfabric/proc/cancel_request(correlation, reason = "cancelled")
 	if(!istext(correlation) || !pending_requests[correlation] || isnull(SSnetdm))
@@ -222,7 +310,8 @@ SUBSYSTEM_DEF(netfabric)
 		"outcome" = outcome,
 		"failure" = failure,
 		"reason" = reason,
-		"provider" = entry["provider_id"],
+		"sourceNode" = entry["source_node"],
+		"targetNode" = entry["target_node"],
 		"endpoint" = entry["endpoint"],
 		"correlationId" = correlation,
 		"requestId" = event["requestId"],
@@ -234,9 +323,11 @@ SUBSYSTEM_DEF(netfabric)
 
 /datum/controller/subsystem/netfabric/proc/status()
 	return list(
-		"providers" = length(providers_by_id),
+		"nodes" = length(node_components),
+		"sectors" = length(gateways_by_sector),
 		"pending_requests" = length(pending_requests),
 		"total_requests" = total_requests,
 		"completed_requests" = completed_requests,
 		"rejected_requests" = rejected_requests,
-		"failed_requests" = failed_requests)
+		"failed_requests" = failed_requests,
+		"topology_dirty" = topology_dirty)

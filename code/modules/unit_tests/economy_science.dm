@@ -26,8 +26,11 @@
 
 /datum/unit_test/economy_science/proc/research_on(datum/techweb/web, mob/user)
 	var/obj/machinery/computer/rdconsole/console = allocate(/obj/machinery/computer/rdconsole/core)
+	var/obj/machinery/rnd/server/server = allocate(/obj/machinery/rnd/server)
 	allocated += web
 	SEND_SIGNAL(console, COMSIG_ATOM_SET_TECHWEB, web)
+	SEND_SIGNAL(server, COMSIG_ATOM_SET_TECHWEB, web)
+	console.netfabric_last_operator = WEAKREF(user)
 	var/datum/techweb_node/node
 	for(var/id in web.available_nodes)
 		var/datum/techweb_node/candidate = SSresearch.techweb_node_by_id(id)
@@ -38,7 +41,10 @@
 	. = econ_node_points(node, web)
 	var/list/price = node.get_price(web)
 	web.add_point_list(price.Copy(), income = FALSE)
-	TEST_ASSERT(console.research_node(node.id, user), "Консоль исследовала узел")
+	var/list/result = server.netfabric_op_research_node(list(
+		"data" = list("node_id" = node.id),
+		"sourceOwner" = console))
+	TEST_ASSERT(result && !("reason" in result), "Сервер исследовал узел")
 	TEST_ASSERT(web.researched_nodes[node.id], "Узел изучен")
 
 /datum/unit_test/economy_science/proc/process_slime(obj/machinery/processor/slime/processor, colour)

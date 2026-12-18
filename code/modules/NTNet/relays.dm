@@ -101,6 +101,7 @@
 		NTNet = SSnetworks.station_network
 		SSnetworks.station_network.add_log("New quantum relay activated. Current amount of linked relays: [NTNet.relays.len]")
 	. = ..()
+	netfabric_connect()
 
 /obj/machinery/ntnet_relay/Destroy()
 	if(SSnetworks.station_network)

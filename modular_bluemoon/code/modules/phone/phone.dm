@@ -70,11 +70,6 @@ GLOBAL_LIST_EMPTY_TYPED(transmitters, /obj/structure/transmitter)
 #define PHONE_NET_INTEQ		"InteQ"
 #define PHONE_NET_CENTCOMM	"CentComm"
 
-#define PHONE_DND_FORCED 2
-#define PHONE_DND_ON 1
-#define PHONE_DND_OFF 0
-#define PHONE_DND_FORBIDDEN -1
-
 /obj/structure/transmitter
 	name = "rotary telephone"
 	icon = 'modular_bluemoon/icons/obj/structures/phone.dmi'
@@ -121,6 +116,7 @@ GLOBAL_LIST_EMPTY_TYPED(transmitters, /obj/structure/transmitter)
 	outring_loop = new(attached_to)
 	busy_loop = new(attached_to)
 	hangup_loop = new(attached_to)
+	netfabric_connect()
 	if(!get_turf(src))
 		return
 	GLOB.transmitters += src
@@ -308,6 +304,46 @@ GLOBAL_LIST_EMPTY_TYPED(transmitters, /obj/structure/transmitter)
 		phone_list[id] = target_phone
 	return phone_list
 
+// Проверяет, достижим ли телефон по разрешённым телефонным сетям.
+/obj/structure/transmitter/proc/reaches_phone(obj/structure/transmitter/target)
+	if(!istype(target) || target == src)
+		return FALSE
+	for(var/network in networks_transmit)
+		if(network in target.networks_receive)
+			return TRUE
+	return FALSE
+
+// Возвращает машинную причину невозможности установить вызов либо null.
+/obj/structure/transmitter/proc/call_block_reason(obj/structure/transmitter/target)
+	if(!istype(target) || target == src)
+		return "invalid_target"
+	if(TRANSMITTER_UNAVAILABLE(src) || TRANSMITTER_UNAVAILABLE(target))
+		return "unavailable"
+	if(target.do_not_disturb == PHONE_DND_ON || target.do_not_disturb == PHONE_DND_FORCED)
+		return "unavailable"
+	if(!reaches_phone(target))
+		return "network_mismatch"
+	if(get_calling_phone() || target.get_calling_phone() || target.attached_to.loc != target)
+		return "line_busy"
+	return null
+
+// Устанавливает состояние вызова без привязки к конкретному пользователю.
+/obj/structure/transmitter/proc/start_call(obj/structure/transmitter/target)
+	if(!isnull(call_block_reason(target)))
+		return FALSE
+	outbound_call = target
+	target.inbound_call = src
+	target.last_caller = phone_id
+	target.callers_list += "[phone_id] - [STATION_TIME_TIMESTAMP("hh:mm:ss", world.time)]"
+	if(target.callers_list.len > 5)
+		target.callers_list.Remove(target.callers_list[1])
+	target.update_icon()
+	timeout_timer_id = addtimer(CALLBACK(src, PROC_REF(reset_call), TRUE), timeout_duration, TIMER_UNIQUE|TIMER_OVERRIDE|TIMER_STOPPABLE)
+	outring_loop.start()
+	START_PROCESSING(SSobj, src)
+	START_PROCESSING(SSobj, target)
+	return TRUE
+
 /obj/structure/transmitter/proc/call_phone(mob/living/carbon/human/user, calling_phone_id)
 	var/list/transmitters = get_transmitters()
 	transmitters -= phone_id
@@ -331,17 +367,7 @@ GLOBAL_LIST_EMPTY_TYPED(transmitters, /obj/structure/transmitter)
 		to_chat(user, span_purple("[icon2html(src, user)] Your call to [T.phone_id] has reached voicemail, the line is busy."))
 		busy_loop.start()
 		return
-	outbound_call = T
-	outbound_call.inbound_call = src
-	T.last_caller = src.phone_id
-	T.callers_list += "[src.phone_id] - [STATION_TIME_TIMESTAMP("hh:mm:ss", world.time)]"
-	if(T.callers_list.len > 5)
-		T.callers_list.Remove(T.callers_list[1])
-	T.update_icon()
-	timeout_timer_id = addtimer(CALLBACK(src, PROC_REF(reset_call), TRUE), timeout_duration, TIMER_UNIQUE|TIMER_OVERRIDE|TIMER_STOPPABLE)
-	outring_loop.start()
-	START_PROCESSING(SSobj, src)
-	START_PROCESSING(SSobj, T)
+	start_call(T)
 
 /obj/structure/transmitter/proc/toggle_dnd(mob/living/carbon/human/user)
 	switch(do_not_disturb)

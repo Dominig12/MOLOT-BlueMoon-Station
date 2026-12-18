@@ -1,3 +1,5 @@
+GLOBAL_VAR_INIT(camera_transform_check_tick, TRUE)
+
 /proc/is_camera_hidden_appearance(image/visual)
 	var/visual_icon = visual.icon
 	return visual_icon == GLOB.combat_indicator.icon || (visual_icon == /obj/effect/overlay/emote_popup::icon && visual.icon_state == "combat") || (visual_icon in GLOB.speech_bubble_icons)
@@ -204,7 +206,9 @@
 			visual.alpha = round(visual.alpha * liquid.alpha / 255)
 		entries += new /datum/camera_frame_entry(liquid, tile_left, tile_bottom, visual.appearance)
 
-/proc/render_camera_frame(list/turf/turfs, turf/center, psize_x, psize_y, use_scene_lighting, see_ghosts)
+/proc/render_camera_frame(list/turf/turfs, turf/center, psize_x, psize_y, use_scene_lighting, see_ghosts, check_tick = TRUE)
+	var/previous_transform_check_tick = GLOB.camera_transform_check_tick
+	GLOB.camera_transform_check_tick = check_tick
 	var/list/entries = list()
 	var/list/tile_lights
 	var/list/overlay_lights
@@ -265,20 +269,24 @@
 		lighting_map.DrawBox(COLOR_WHITE, 1, 1, psize_x, psize_y)
 		for(var/datum/camera_frame_entry/light as anything in tile_lights)
 			light.draw(lighting_map, flat_icon_cache, ICON_OVERLAY, tile_light = TRUE)
-			CHECK_TICK
+			if(check_tick)
+				CHECK_TICK
 		for(var/datum/camera_frame_entry/light as anything in overlay_lights)
 			light.draw(lighting_map, flat_icon_cache, ICON_OVERLAY)
-			CHECK_TICK
+			if(check_tick)
+				CHECK_TICK
 
 	for(var/datum/camera_frame_entry/entry as anything in entries)
 		if(lighting_map && entry.render_plane > LIGHTING_PLANE)
 			result.Blend(lighting_map, ICON_MULTIPLY)
 			lighting_map = null
 		entry.draw(result, flat_icon_cache, blendMode2iconMode(entry.visual.blend_mode))
-		CHECK_TICK
+		if(check_tick)
+			CHECK_TICK
 	if(lighting_map)
 		result.Blend(lighting_map, ICON_MULTIPLY)
 
+	GLOB.camera_transform_check_tick = previous_transform_check_tick
 	return result
 
 #define CAMERA_RASTER_SIDE_LIMIT 2048
@@ -350,7 +358,8 @@
 				run_color = sample_color
 		if(run_color)
 			result.DrawBox(run_color, run_start, y, new_width, y)
-		CHECK_TICK
+		if(GLOB.camera_transform_check_tick)
+			CHECK_TICK
 	return result
 
 #undef CAMERA_RASTER_SIDE_LIMIT

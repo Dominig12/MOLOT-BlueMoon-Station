@@ -49,6 +49,7 @@
 	cam_background = new
 	cam_background.assigned_map = map_name
 	cam_background.del_on_map_removal = FALSE
+	netfabric_connect()
 
 /datum/computer_file/program/secureye/Destroy()
 	if(cam_screen)

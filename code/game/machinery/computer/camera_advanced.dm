@@ -56,6 +56,7 @@
 		actions += new move_up_action(src)
 	if(move_down_action)
 		actions += new move_down_action(src)
+	netfabric_connect()
 
 /obj/machinery/computer/camera_advanced/connect_to_shuttle(obj/docking_port/mobile/port, obj/docking_port/stationary/dock, idnum, override=FALSE)
 	//см. Initialize: правка списка внутри цикла по нему пропускает элементы
