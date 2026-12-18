@@ -17,6 +17,7 @@ SUBSYSTEM_DEF(netdm)
 	init_order = INIT_ORDER_NETWORKS
 	wait = 1
 	flags = SS_KEEP_TIMING
+	runlevels = RUNLEVEL_LOBBY | RUNLEVELS_DEFAULT
 
 	var/datum/netdm_bridge/bridge
 	var/datum/ssnetdm/net
