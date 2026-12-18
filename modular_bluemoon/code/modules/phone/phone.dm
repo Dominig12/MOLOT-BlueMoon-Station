@@ -253,30 +253,40 @@ GLOBAL_LIST_EMPTY_TYPED(transmitters, /obj/structure/transmitter)
 /obj/structure/transmitter/ui_interact(mob/user, datum/tgui/ui)
 	if(inbound_call)
 		return
+	netfabric_request_phone_state()
 	ui = SStgui.try_update_ui(user, src, ui)
 	if(!ui)
 		ui = new(user, src, "PhoneMenu", phone_id)
 		ui.open()
+		ui.set_autoupdate(TRUE)
 
 /obj/structure/transmitter/ui_data(mob/user)
 	var/list/data = list()
-	data["availability"] = do_not_disturb
-	data["last_caller"] = last_caller
+	data["availability"] = PHONE_DND_OFF
+	data["last_caller"] = null
+	var/list/available = list()
+	var/list/transmitters = list()
+	if(islist(netfabric_phone_status))
+		if(isnum(netfabric_phone_status["dnd"]))
+			data["availability"] = netfabric_phone_status["dnd"]
+		data["last_caller"] = netfabric_phone_status["last_caller"]
+	if(islist(netfabric_phone_directory))
+		for(var/list/entry as anything in netfabric_phone_directory)
+			var/entry_id = entry["phone_id"]
+			if(!istext(entry_id) || !length(entry_id))
+				continue
+			available[entry_id] = TRUE
+			transmitters += list(list(
+				"phone_category" = entry["category"],
+				"phone_color" = entry["color"],
+				"phone_id" = entry_id,
+				"phone_icon" = entry["phone_icon"]))
+	data["available_transmitters"] = available
+	data["transmitters"] = transmitters
 	return data
 
 /obj/structure/transmitter/ui_static_data(mob/user)
-	. = list()
-	.["available_transmitters"] = get_transmitters() - list(phone_id)
-	var/list/transmitters = list()
-	for(var/i in GLOB.transmitters)
-		var/obj/structure/transmitter/T = i
-		transmitters += list(list(
-			"phone_category" = T.phone_category,
-			"phone_color" = T.phone_color,
-			"phone_id" = T.phone_id,
-			"phone_icon" = T.phone_icon
-		))
-	.["transmitters"] = transmitters
+	return list()
 
 /obj/structure/transmitter/proc/get_transmitters()
 	var/list/phone_list = list()
@@ -352,34 +362,16 @@ GLOBAL_LIST_EMPTY_TYPED(transmitters, /obj/structure/transmitter)
 		return
 	var/obj/structure/transmitter/T = transmitters[calling_phone_id]
 	if(!istype(T) || QDELETED(T))
-		transmitters -= T
-		CRASH("Qdelled/improper atom inside transmitters list! (istype returned: [istype(T)], QDELETED returned: [QDELETED(T)])")
-	if(TRANSMITTER_UNAVAILABLE(T))
+		var/unavailable_text = netfabric_phone_failure_text("phone_unavailable")
+		to_chat(user, span_purple("[icon2html(src, user)] [unavailable_text]"))
 		return
-	user.put_in_hands(attached_to)
-	to_chat(user, span_purple("[icon2html(src, user)] Dialing [calling_phone_id].."))
-	playsound(get_turf(user), pick('modular_bluemoon/sound/machines/telephone/rtb_handset_1.ogg',
-									'modular_bluemoon/sound/machines/telephone/rtb_handset_2.ogg',
-									'modular_bluemoon/sound/machines/telephone/rtb_handset_3.ogg',
-									'modular_bluemoon/sound/machines/telephone/rtb_handset_4.ogg',
-									'modular_bluemoon/sound/machines/telephone/rtb_handset_5.ogg'), 100)
-	if(T.get_calling_phone() || T.attached_to.loc != T)
-		to_chat(user, span_purple("[icon2html(src, user)] Your call to [T.phone_id] has reached voicemail, the line is busy."))
-		busy_loop.start()
+	if(!netfabric_call_phone(user, T, calling_phone_id))
+		var/failure_text = netfabric_phone_failure_text("request_send_failed")
+		to_chat(user, span_purple("[icon2html(src, user)] [failure_text]"))
 		return
-	start_call(T)
 
 /obj/structure/transmitter/proc/toggle_dnd(mob/living/carbon/human/user)
-	switch(do_not_disturb)
-		if(PHONE_DND_ON)
-			do_not_disturb = PHONE_DND_OFF
-			to_chat(user, span_notice("Do Not Disturb has been disabled. You can now receive calls."))
-		if(PHONE_DND_OFF)
-			do_not_disturb = PHONE_DND_ON
-			to_chat(user, span_warning("Do Not Disturb has been enabled. No calls will be received."))
-		else
-			return FALSE
-	return TRUE
+	return netfabric_toggle_dnd(user)
 
 // /obj/structure/transmitter/proc/set_tether_holder(atom/A)
 // 	tether_holder = A

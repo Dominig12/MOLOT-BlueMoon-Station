@@ -5,7 +5,7 @@ import { createSearch } from 'common/string';
 import { useState } from 'react';
 
 import { useBackend, useLocalState } from '../backend';
-import { Box, Button, ByondUi, Flex, Icon, Input, Section, Stack, Tabs } from '../components';
+import { Box, Button, Flex, Icon, Input, Section, Stack, Tabs } from '../components';
 import { NtosWindow, Window } from '../layouts';
 import { StationMap } from './common/StationMap';
 
@@ -59,7 +59,7 @@ export const selectCameras = (cameras, searchText = '') => {
 
 export const CameraConsole = (props) => {
   const { act, data } = useBackend();
-  const { mapRef, activeCamera } = data;
+  const { activeCamera } = data;
   const [tab, setTab] = useLocalState('cameraTab', 'list');
   const hasMap = Array.isArray(data.maps);
   const showMap = hasMap && tab === 'map';
@@ -106,7 +106,9 @@ export const CameraConsole = (props) => {
                 <div className="CameraConsole__toolbar" title={activeCamera?.name}>
                   <b>Камера: </b>
                   {activeCamera?.name || '—'}
-                  {activeCamera && !activeCamera.status && ' — нет сигнала'}
+                  {activeCamera
+                    && (activeCamera.status === false || activeCamera.status === 0)
+                    && ' — нет сигнала'}
                 </div>
                 <div className="CameraConsole__toolbarRight">
                   <Button
@@ -124,12 +126,24 @@ export const CameraConsole = (props) => {
                       name: nextCameraName,
                     })} />
                 </div>
-                <ByondUi
-                  className="CameraConsole__map"
-                  params={{
-                    id: mapRef,
-                    type: 'map',
-                  }} />
+                <div className="CameraConsole__map">
+                  {activeCamera?.image ? (
+                    <img
+                      className="CameraConsole__frame"
+                      src={`data:image/png;base64,${activeCamera.image}`}
+                      alt={`Изображение камеры ${activeCamera.name}`}
+                    />
+                  ) : (
+                    <Box className="CameraConsole__static">
+                      {activeCamera
+                        ? (activeCamera.status === false
+                          || activeCamera.status === 0
+                          ? 'Нет сигнала'
+                          : 'Загрузка изображения...')
+                        : 'Нет доступной камеры'}
+                    </Box>
+                  )}
+                </div>
               </div>
             </div>
           </Stack.Item>

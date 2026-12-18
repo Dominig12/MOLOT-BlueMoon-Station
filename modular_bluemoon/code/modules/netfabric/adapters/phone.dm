@@ -1,6 +1,15 @@
 // Телефонные аппараты BlueMoon. Каждый аппарат является узлом: он умеет
 // принимать вызов через собственный endpoint и отправлять запрос другому телефону.
 
+/obj/structure/transmitter/var/list/netfabric_phone_status
+/obj/structure/transmitter/var/list/netfabric_phone_directory
+/obj/structure/transmitter/var/netfabric_phone_status_serial = 0
+/obj/structure/transmitter/var/netfabric_phone_status_pending_serial = 0
+/obj/structure/transmitter/var/netfabric_phone_list_serial = 0
+/obj/structure/transmitter/var/netfabric_phone_list_pending_serial = 0
+/obj/structure/transmitter/var/netfabric_next_phone_refresh = 0
+/obj/structure/transmitter/var/netfabric_phone_error = null
+
 /obj/structure/transmitter/netfabric_setup(datum/component/netfabric_node/node)
 	node.add_endpoint(
 		"get_status",
@@ -80,6 +89,7 @@
 		"dnd_locked" = do_not_disturb == PHONE_DND_FORCED || do_not_disturb == PHONE_DND_FORBIDDEN,
 		"call_state" = call_state,
 		"peer_id" = peer_id,
+		"last_caller" = last_caller,
 		"handset_present" = istype(attached_to, /obj/item/telephone),
 		"handset_raised" = handset_raised,
 		"sector" = location ? netfabric_sector_key(location.z) : null)
@@ -113,11 +123,166 @@
 		items += list(list(
 			"phone_id" = reachable_id,
 			"category" = target.phone_category,
-			"color" = target.phone_color))
+			"color" = target.phone_color,
+			"phone_icon" = target.phone_icon))
 	return list(
 		"phones" = items,
 		"count" = length(items),
 		"truncated" = truncated)
+
+/obj/structure/transmitter/proc/netfabric_request_phone_state(force = FALSE)
+	if(QDELETED(src))
+		return
+	if(!force && world.time < netfabric_next_phone_refresh)
+		return
+	if(!force && (netfabric_phone_status_pending_serial || netfabric_phone_list_pending_serial))
+		return
+	netfabric_next_phone_refresh = world.time + NETFABRIC_PHONE_STATE_REFRESH
+	if(force || !netfabric_phone_status_pending_serial)
+		netfabric_phone_status_serial++
+		var/status_serial = netfabric_phone_status_serial
+		netfabric_phone_status_pending_serial = status_serial
+		var/status_id = netfabric_send(
+			src,
+			"get_status",
+			list(),
+			CALLBACK(src, PROC_REF(netfabric_on_phone_status), status_serial),
+			NETFABRIC_PHONE_STATE_TIMEOUT_TICKS,
+			NETFABRIC_DEFAULT_TTL)
+		if(!status_id)
+			netfabric_phone_status_pending_serial = 0
+			netfabric_phone_error = "request_send_failed"
+	if(force || !netfabric_phone_list_pending_serial)
+		netfabric_phone_list_serial++
+		var/list_serial = netfabric_phone_list_serial
+		netfabric_phone_list_pending_serial = list_serial
+		var/list_id = netfabric_send(
+			src,
+			"list_phones",
+			list(),
+			CALLBACK(src, PROC_REF(netfabric_on_phone_list), list_serial),
+			NETFABRIC_PHONE_STATE_TIMEOUT_TICKS,
+			NETFABRIC_DEFAULT_TTL)
+		if(!list_id)
+			netfabric_phone_list_pending_serial = 0
+			netfabric_phone_error = "request_send_failed"
+
+/obj/structure/transmitter/proc/netfabric_on_phone_status(list/result, status_serial)
+	if(QDELETED(src))
+		return
+	if(status_serial != netfabric_phone_status_pending_serial)
+		return
+	netfabric_phone_status_pending_serial = 0
+	if(!islist(result) || !result["ok"])
+		var/reason = islist(result) ? (result["reason"] || result["failure"]) : null
+		netfabric_phone_error = istext(reason) ? reason : "request_failed"
+		return
+	var/list/data = result["data"]
+	if(!islist(data) || data["phone_id"] != phone_id)
+		netfabric_phone_error = "invalid_response"
+		return
+	netfabric_phone_status = data.Copy()
+	netfabric_phone_error = null
+	ui_update()
+
+/obj/structure/transmitter/proc/netfabric_on_phone_list(list/result, list_serial)
+	if(QDELETED(src))
+		return
+	if(list_serial != netfabric_phone_list_pending_serial)
+		return
+	netfabric_phone_list_pending_serial = 0
+	if(!islist(result) || !result["ok"])
+		var/reason = islist(result) ? (result["reason"] || result["failure"]) : null
+		netfabric_phone_error = istext(reason) ? reason : "request_failed"
+		return
+	var/list/data = result["data"]
+	var/list/phones = islist(data) ? data["phones"] : null
+	if(!islist(phones))
+		netfabric_phone_error = "invalid_response"
+		return
+	netfabric_phone_directory = phones.Copy()
+	netfabric_phone_error = null
+	ui_update()
+
+/obj/structure/transmitter/proc/netfabric_phone_failure_text(reason)
+	switch(reason)
+		if("unavailable", "phone_unavailable", "caller_unavailable")
+			return "Телефон недоступен."
+		if("line_busy")
+			return "Линия занята."
+		if("network_mismatch")
+			return "Телефон недоступен в вашей сети."
+		if("no_route", "timeout", "unknown_service", "unknown_endpoint", "request_send_failed")
+			return "Телефонная сеть недоступна."
+	if(istext(reason) && length(reason))
+		return "Не удалось выполнить телефонный запрос ([reason])."
+	return "Не удалось выполнить телефонный запрос."
+
+/obj/structure/transmitter/proc/netfabric_call_phone(mob/living/carbon/human/user,
+	obj/structure/transmitter/target, calling_phone_id)
+	if(QDELETED(src) || QDELETED(target) || !ishuman(user) || QDELETED(attached_to))
+		return null
+	user.put_in_hands(attached_to)
+	to_chat(user, span_purple("[icon2html(src, user)] Dialing [calling_phone_id].."))
+	playsound(get_turf(user), pick('modular_bluemoon/sound/machines/telephone/rtb_handset_1.ogg',
+									'modular_bluemoon/sound/machines/telephone/rtb_handset_2.ogg',
+									'modular_bluemoon/sound/machines/telephone/rtb_handset_3.ogg',
+									'modular_bluemoon/sound/machines/telephone/rtb_handset_4.ogg',
+									'modular_bluemoon/sound/machines/telephone/rtb_handset_5.ogg'), 100)
+	var/idempotency_key = netfabric_safe_key("phone", "[REF(src)]|[calling_phone_id]|[world.time]|[rand(1,1000000)]")
+	return netfabric_dial(
+		target,
+		CALLBACK(src, PROC_REF(netfabric_on_dial_result), WEAKREF(user), calling_phone_id),
+		idempotency_key)
+
+/obj/structure/transmitter/proc/netfabric_on_dial_result(list/result, datum/weakref/user_ref,
+	calling_phone_id)
+	if(QDELETED(src))
+		return
+	var/mob/living/carbon/human/user = user_ref?.resolve()
+	if(QDELETED(user) || !ishuman(user))
+		return
+	if(!islist(result) || !result["ok"])
+		var/reason = islist(result) ? (result["reason"] || result["failure"]) : null
+		to_chat(user, span_purple("[icon2html(src, user)] [netfabric_phone_failure_text(reason)]"))
+		if(reason == "line_busy")
+			busy_loop.start()
+		return
+	to_chat(user, span_purple("[icon2html(src, user)] Вызов [calling_phone_id] инициирован."))
+	netfabric_request_phone_state(TRUE)
+
+/obj/structure/transmitter/proc/netfabric_toggle_dnd(mob/living/carbon/human/user)
+	if(QDELETED(src) || !ishuman(user))
+		return FALSE
+	var/enabled = FALSE
+	if(islist(netfabric_phone_status))
+		enabled = !netfabric_phone_status["dnd_enabled"]
+	else
+		enabled = do_not_disturb == PHONE_DND_OFF
+	var/idempotency_key = netfabric_safe_key("phone-dnd", "[REF(src)]|[world.time]|[rand(1,1000000)]")
+	var/correlation = netfabric_set_dnd(
+		enabled,
+		CALLBACK(src, PROC_REF(netfabric_on_dnd_result), WEAKREF(user), enabled),
+		idempotency_key)
+	if(!correlation)
+		var/failure_text = netfabric_phone_failure_text("request_send_failed")
+		to_chat(user, span_purple("[icon2html(src, user)] [failure_text]"))
+		return TRUE
+	return TRUE
+
+/obj/structure/transmitter/proc/netfabric_on_dnd_result(list/result, datum/weakref/user_ref,
+	enabled)
+	if(QDELETED(src))
+		return
+	var/mob/living/carbon/human/user = user_ref?.resolve()
+	if(QDELETED(user) || !ishuman(user))
+		return
+	if(!islist(result) || !result["ok"])
+		var/reason = islist(result) ? (result["reason"] || result["failure"]) : null
+		to_chat(user, span_purple("[icon2html(src, user)] [netfabric_phone_failure_text(reason)]"))
+		return
+	to_chat(user, enabled ? span_warning("Режим «Не беспокоить» включён. Вы не будете получать входящие вызовы.") : span_notice("Режим «Не беспокоить» отключён. Вы снова можете принимать вызовы."))
+	netfabric_request_phone_state(TRUE)
 
 /obj/structure/transmitter/proc/netfabric_receive_call(list/context)
 	if(QDELETED(src))

@@ -194,17 +194,6 @@ Nothing else in the console has ID requirements.
 	if(!netfabric_valid_identifier(id))
 		say("Некорректный идентификатор технологии.")
 		return FALSE
-	if(!techweb.available_nodes[id] || techweb.researched_nodes[id])
-		say("Технология уже исследована или недоступна.")
-		return FALSE
-	var/datum/techweb_node/TN = SSresearch.techweb_node_by_id(id)
-	if(!istype(TN))
-		say("Неизвестная технология.")
-		return FALSE
-	var/list/price = TN.get_price(techweb)
-	if(!techweb.can_afford(price))
-		say("Недостаточно очков исследований.")
-		return FALSE
 	var/obj/machinery/rnd/server/server = netfabric_research_server()
 	if(!server)
 		say("Нет доступного исследовательского сервера для этой сети.")
@@ -258,6 +247,7 @@ Nothing else in the console has ID requirements.
 		stored_research.consoles_accessing -= src
 	stored_research = new_web
 	stored_research.consoles_accessing[src] = TRUE
+	netfabric_reset_research_state()
 
 	if(linked_lathe)
 		SEND_SIGNAL(linked_lathe, COMSIG_ATOM_SET_TECHWEB, stored_research)
@@ -270,6 +260,7 @@ Nothing else in the console has ID requirements.
 	return TRUE
 
 /obj/machinery/computer/rdconsole/ui_interact(mob/user, datum/tgui/ui = null)
+	netfabric_request_console_state()
 	ui = SStgui.try_update_ui(user, src, ui)
 	if (!ui)
 		ui = new(user, src, "Techweb", name)
@@ -301,12 +292,14 @@ Nothing else in the console has ID requirements.
 		"analyzeritem" = null,
 		"compact" = compact
 	)
-	//BLUEMOON CHANGE: вместо раннего возврата — сериализация без сети идёт с полями по умолчанию
-	if(stored_research)	//консоль без подключённой сети исследований
-		.["researched_designs"] = stored_research.researched_designs
-		.["points"] = stored_research.research_points
-		.["points_last_tick"] = stored_research.last_bitcoins
-		.["web_org"] = stored_research.organization
+	//BLUEMOON CHANGE: состояние сети приходит ответом на сетевой запрос, пока его нет — поля по умолчанию
+	var/list/research_state = netfabric_research_state
+	if(islist(research_state))
+		.["researched_designs"] = research_state["researched_designs"]
+		.["points"] = research_state["points"]
+		.["points_last_tick"] = research_state["points_last_tick"]
+		.["web_org"] = research_state["organization"]
+		.["nodes"] = research_state["nodes"]
 
 	if (t_disk)
 		.["t_disk"] = list (
@@ -355,26 +348,6 @@ Nothing else in the console has ID requirements.
 		.["linkedanalyzer"] = FALSE
 
 
-
-	// Serialize all nodes to display
-	//BLUEMOON CHANGE: узлы показываются только при подключённой базе исследований
-	if(stored_research)
-		for(var/v in stored_research.tiers)
-			var/datum/techweb_node/n = SSresearch.techweb_node_by_id(v)
-
-			// Ensure node is supposed to be visible
-			if (stored_research.hidden_nodes[v])
-				continue
-
-			var/costs = n.get_price(stored_research)
-
-			.["nodes"] += list(list(
-				"id" = n.id,
-				"can_unlock" = stored_research.can_afford(costs),
-				"costs" = costs,
-				"tier" = stored_research.tiers[n.id]
-			))
-	//BLUEMOON CHANGE END
 
 /obj/machinery/computer/rdconsole/proc/compress_id(id)
 	if (!id_cache[id])
@@ -473,8 +446,6 @@ Nothing else in the console has ID requirements.
 			return TRUE
 		if ("researchNode")
 			if(!research_control)
-				return TRUE
-			if(!stored_research.available_nodes[params["node_id"]])
 				return TRUE
 			research_node(params["node_id"], usr)
 			return TRUE

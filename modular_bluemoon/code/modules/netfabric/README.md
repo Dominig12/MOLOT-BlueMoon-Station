@@ -83,6 +83,9 @@ timeout, ttl, target_node)`. Host сам проверяет наличие ма�
 - Кадр кодируется в PNG/base64 с ограничением размера; интервал между кадрами
   ограничен `NETFABRIC_CAMERA_FRAME_COOLDOWN`.
 - Консоль запрашивает кадр через `netfabric_request_camera_frame(camera, callback, radius)`.
+- Стандартная консоль охраны, SecurEye и `camera_bug` запрашивают `get_status` и
+  `capture_frame` у выбранной камеры, а интерфейс `CameraConsole` показывает
+  полученный по сети PNG-кадр вместо локального `vis_contents`.
 
 ### ПДА и мессенджер
 
@@ -103,6 +106,9 @@ timeout, ttl, target_node)`. Host сам проверяет наличие ма�
   `receive_call`, `hang_up`, `set_dnd`.
 - Исходящий телефон отправляет `receive_call` узлу целевого аппарата; обработчик
   проверяет сети, DND, занятость линии и запускает штатный `start_call()`.
+- Интерфейс телефона получает список аппаратов и собственный статус через
+  `list_phones`/`get_status`, а набор и переключатель DND отправляют
+  `receive_call`/`set_dnd` через сеть.
 - Голосовая передача и DND остаются в телефонной подсистеме.
 - Отправители: `netfabric_dial(target, callback)`, `netfabric_hang_up()`,
   `netfabric_set_dnd(enabled)`, `netfabric_list_phones()`,
@@ -125,7 +131,9 @@ timeout, ttl, target_node)`. Host сам проверяет наличие ма�
   `RegisterWithParent()` создаёт узел и регистрирует `get_techweb` у любого
   объекта-носителя (сервер, консоль, производственная машина и т. д.).
 - `/obj/machinery/rnd/server` дополнительно принимает `get_status`, `get_snapshot` и
-  мутирующий `research_node`.
+  `get_console_state` для интерфейса консоли, а также мутирующий `research_node`.
+- Консоль РнД запрашивает очки, прирост, доступные узлы и дизайны через
+  `get_console_state` и показывает только кэш последнего сетевого ответа.
 - Консоль РнД при исследовании выбирает сервер с той же `stored_research` и отправляет
   ему `research_node` с `node_id`. Сервер проверяет принадлежность консоли к своей
   сети, бюджет, доступность узла, списывает очки через `techweb.research_node_id()`,

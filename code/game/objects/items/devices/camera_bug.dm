@@ -104,6 +104,7 @@
 		// Open UI
 		ui = new(user, src, "CameraConsole", name)
 		ui.open()
+		ui.set_autoupdate(TRUE)
 
 /obj/item/camera_bug/ui_data()
 	var/list/data = list()
@@ -114,12 +115,7 @@
 		camera_map_updated_at = world.time
 		camera_map_data = camera_console_camera_data(get_available_cameras())
 	data["cameras"] = camera_map_data
-	data["activeCamera"] = null
-	if(!QDELETED(active_camera))
-		data["activeCamera"] = list(
-			name = active_camera.c_tag,
-			status = active_camera.can_use(),
-		)
+	data["activeCamera"] = netfabric_camera_view_data()
 	return data
 
 /obj/item/camera_bug/ui_static_data()
@@ -164,48 +160,7 @@
 		return TRUE
 
 /obj/item/camera_bug/proc/update_active_camera_screen()
-	// Show static if can't use the camera
-	if(QDELETED(active_camera) || !active_camera?.can_use())
-		show_camera_static()
-		return
-
-	var/list/visible_turfs = list()
-
-	// Need to get camera's location or it
-	var/cam_location = get_atom_on_turf(active_camera)
-
-	// If we're not forcing an update for some reason and the cameras are in the same location,
-	// we don't need to update anything.
-	// Most security cameras will end here as they're not moving.
-	var/newturf = get_turf(cam_location)
-	if(last_camera_turf == newturf && !isemptylist(cam_screen.vis_contents))
-		return
-
-	// Cameras that get here are moving, and are likely attached to some moving atom such as cyborgs.
-	last_camera_turf = get_turf(cam_location)
-
-	var/list/visible_things = active_camera.isXRay() ? range(active_camera.view_range, cam_location) : view(active_camera.view_range, cam_location)
-
-	if(istype(active_camera.loc, /obj/item/integrated_circuit/output/video_camera))
-		visible_things = view(active_camera.view_range, newturf)
-
-	for(var/turf/visible_turf in visible_things)
-		visible_turfs += visible_turf
-
-	if(!length(visible_turfs))
-		show_camera_static()
-		return
-
-	var/list/bbox = get_bbox_of_atoms(visible_turfs)
-	if(!bbox)
-		show_camera_static()
-		return
-	var/size_x = bbox[3] - bbox[1] + 1
-	var/size_y = bbox[4] - bbox[2] + 1
-
-	cam_screen.vis_contents = visible_turfs
-	cam_background.icon_state = "clear"
-	cam_background.fill_rect(1, 1, size_x, size_y)
+	netfabric_camera_view_refresh()
 
 /obj/item/camera_bug/ui_close(mob/user)
 	var/user_ref = REF(user)
@@ -219,6 +174,7 @@
 	if(length(concurrent_users) == 0 && is_living)
 		active_camera = null
 		last_camera_turf = null
+		netfabric_camera_view_clear()
 		cam_screen.vis_contents.Cut()
 		playsound(src, 'sound/machines/terminal_off.ogg', 25, FALSE)
 

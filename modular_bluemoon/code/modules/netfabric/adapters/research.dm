@@ -3,6 +3,11 @@
 // изменение исследований. Консоль отправляет такое изменение именно серверу.
 
 /obj/machinery/computer/rdconsole/var/datum/weakref/netfabric_last_operator
+/obj/machinery/computer/rdconsole/var/list/netfabric_research_state
+/obj/machinery/computer/rdconsole/var/netfabric_research_request_serial = 0
+/obj/machinery/computer/rdconsole/var/netfabric_research_pending_serial = 0
+/obj/machinery/computer/rdconsole/var/netfabric_next_research_refresh = 0
+/obj/machinery/computer/rdconsole/var/netfabric_research_error = null
 
 /datum/component/techweb_holder/RegisterWithParent()
 	. = ..()
@@ -58,7 +63,41 @@
 		TRUE,
 		"Исследование технологии в сети сервера по запросу консоли",
 		CALLBACK(src, PROC_REF(netfabric_authorize_research_console)))
+	node.add_endpoint(
+		"get_console_state",
+		CALLBACK(src, PROC_REF(netfabric_get_console_state)),
+		NETFABRIC_ACCESS_PRIVATE,
+		FALSE,
+		"Состояние исследовательской сети для консоли РнД",
+		CALLBACK(src, PROC_REF(netfabric_authorize_research_console_read)))
 	return TRUE
+
+/obj/machinery/rnd/server/proc/netfabric_get_console_state(list/context)
+	if(QDELETED(src))
+		return netfabric_reject("server_unavailable")
+	var/datum/techweb/techweb = stored_research
+	if(!istype(techweb) || QDELETED(techweb))
+		return netfabric_reject("network_unavailable")
+	var/list/nodes = list()
+	for(var/node_id in techweb.tiers)
+		if(techweb.hidden_nodes[node_id])
+			continue
+		var/datum/techweb_node/node = SSresearch.techweb_node_by_id(node_id)
+		if(!istype(node))
+			continue
+		var/list/costs = node.get_price(techweb)
+		nodes += list(list(
+			"id" = node.id,
+			"can_unlock" = techweb.can_afford(costs),
+			"costs" = costs,
+			"tier" = techweb.tiers[node.id]))
+	return list(
+		"techweb_id" = techweb.id,
+		"organization" = techweb.organization,
+		"points" = techweb.research_points.Copy(),
+		"points_last_tick" = techweb.last_bitcoins.Copy(),
+		"researched_designs" = techweb.researched_designs.Copy(),
+		"nodes" = nodes)
 
 /obj/machinery/rnd/server/proc/netfabric_get_status(list/context)
 	if(QDELETED(src))
@@ -133,6 +172,91 @@
 	if(!istype(source_web) || !istype(server_web) || source_web != server_web)
 		return "network_mismatch"
 	return null
+
+/obj/machinery/rnd/server/proc/netfabric_authorize_research_console_read(list/auth)
+	var/datum/source_owner = auth["sourceOwner"]
+	if(!istype(source_owner, /obj/machinery/computer/rdconsole))
+		return "source_is_not_rdconsole"
+	var/obj/machinery/computer/rdconsole/console = source_owner
+	if(QDELETED(console))
+		return "console_unavailable"
+	var/datum/techweb/source_web = console.stored_research
+	var/datum/techweb/server_web = stored_research
+	if(!istype(source_web) || !istype(server_web) || source_web != server_web)
+		return "network_mismatch"
+	return null
+
+/obj/machinery/computer/rdconsole/proc/netfabric_reset_research_state()
+	netfabric_research_state = null
+	netfabric_research_request_serial++
+	netfabric_research_pending_serial = 0
+	netfabric_next_research_refresh = 0
+	netfabric_research_error = null
+
+/obj/machinery/computer/rdconsole/proc/netfabric_request_console_state(force = FALSE)
+	if(QDELETED(src) || !istype(stored_research))
+		return null
+	if(netfabric_research_pending_serial)
+		if(!force)
+			return null
+		netfabric_research_pending_serial = 0
+	if(!force && world.time < netfabric_next_research_refresh)
+		return null
+	var/obj/machinery/rnd/server/server = netfabric_research_server()
+	netfabric_next_research_refresh = world.time + NETFABRIC_RESEARCH_STATE_REFRESH
+	if(QDELETED(server))
+		netfabric_research_error = "server_unavailable"
+		return null
+	netfabric_research_request_serial++
+	var/request_serial = netfabric_research_request_serial
+	var/correlation = netfabric_send(
+		server,
+		"get_console_state",
+		list(),
+		CALLBACK(src, PROC_REF(netfabric_on_console_state), request_serial),
+		NETFABRIC_RESEARCH_STATE_TIMEOUT_TICKS,
+		NETFABRIC_DEFAULT_TTL)
+	if(!correlation)
+		netfabric_research_error = "request_send_failed"
+		return null
+	netfabric_research_pending_serial = request_serial
+	netfabric_research_error = null
+	return correlation
+
+/obj/machinery/computer/rdconsole/proc/netfabric_on_console_state(list/result, request_serial)
+	if(QDELETED(src))
+		return
+	if(request_serial != netfabric_research_pending_serial)
+		return
+	netfabric_research_pending_serial = 0
+	netfabric_next_research_refresh = world.time + NETFABRIC_RESEARCH_STATE_REFRESH
+	if(!islist(result) || !result["ok"])
+		var/reason = islist(result) ? (result["reason"] || result["failure"]) : null
+		netfabric_research_error = istext(reason) ? reason : "request_failed"
+		return
+	var/list/data = result["data"]
+	if(!islist(data))
+		netfabric_research_error = "invalid_response"
+		return
+	if(!istype(stored_research) || data["techweb_id"] != stored_research.id)
+		netfabric_research_error = "network_mismatch"
+		return
+	var/list/points = data["points"]
+	var/list/points_last_tick = data["points_last_tick"]
+	var/list/researched_designs = data["researched_designs"]
+	var/list/nodes = data["nodes"]
+	if(!islist(points) || !islist(points_last_tick) || !islist(researched_designs) || !islist(nodes))
+		netfabric_research_error = "invalid_response"
+		return
+	netfabric_research_state = list(
+		"techweb_id" = data["techweb_id"],
+		"organization" = istext(data["organization"]) ? data["organization"] : "—",
+		"points" = points.Copy(),
+		"points_last_tick" = points_last_tick.Copy(),
+		"researched_designs" = researched_designs.Copy(),
+		"nodes" = nodes.Copy())
+	netfabric_research_error = null
+	ui_update()
 
 /obj/machinery/rnd/server/proc/netfabric_op_research_node(list/context)
 	if(QDELETED(src))
@@ -278,6 +402,7 @@
 	var/list/data = result["data"]
 	var/display_name = islist(data) && istext(data["display_name"]) ? data["display_name"] : "технологии"
 	say("Исследование завершено: [display_name].")
+	netfabric_request_console_state(TRUE)
 	ui_update()
 
 /obj/machinery/rnd/server/proc/netfabric_request_snapshot(obj/machinery/rnd/server/target,
