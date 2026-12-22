@@ -47,6 +47,8 @@ GLOBAL_LIST_EMPTY(station_turfs)
 	///get_hearers_in_view(); живёт только внутри одного вызова
 	var/mob/oranges_ear/assigned_oranges_ear
 
+	var/rcd_memory
+
 /turf/vv_edit_var(var_name, new_value)
 	var/static/list/banned_edits = list("x", "y", "z")
 	if(var_name in banned_edits)
@@ -143,6 +145,9 @@ GLOBAL_LIST_EMPTY(station_turfs)
 		decal.HandleTurfChange(T)
 	for(var/obj/structure/transport/linear/transport_module in src)
 		transport_module.HandleTurfChange(T)
+	if(!(turf_flags & TURF_INTACT) && isopenturf(src))
+		for(var/mob/living/simple_animal/hostile/floor_cluwne/cluwne in src)
+			cluwne.expose_on_uncovered_floor(src)
 
 /turf/Destroy(force)
 	. = QDEL_HINT_IWILLGC
@@ -218,14 +223,21 @@ GLOBAL_LIST_EMPTY(station_turfs)
  * * source_atom - If this is not null, will check whether any contents on the turf can block this atom specifically. Also ignores itself on the turf.
  * * ignore_atoms - Check will ignore any atoms in this list. Useful to prevent an atom from blocking itself on the turf.
  */
-/turf/proc/is_blocked_turf(exclude_mobs = FALSE, source_atom = null, list/ignore_atoms)
+/turf/proc/is_blocked_turf(exclude_mobs = FALSE, source_atom = null, list/ignore_atoms, type_list = FALSE)
 	if(density)
 		return TRUE
 
 	for(var/atom/movable/movable_content as anything in contents)
-		// We don't want to block ourselves or consider any ignored atoms.
-		if((movable_content == source_atom) || (movable_content in ignore_atoms))
+		// We don't want to block ourselves
+		if((movable_content == source_atom))
 			continue
+		// don't consider ignored atoms or their types
+		if(length(ignore_atoms))
+			if(!type_list && (movable_content in ignore_atoms))
+				continue
+			else if(type_list && is_type_in_list(movable_content, ignore_atoms))
+				continue
+
 		// If the thing is dense AND we're including mobs or the thing isn't a mob AND if there's a source atom and
 		// it cannot pass through the thing on the turf,  we consider the turf blocked.
 		if(movable_content.density && (!exclude_mobs || !ismob(movable_content)))
@@ -567,6 +579,8 @@ GLOBAL_LIST_EMPTY(station_turfs)
 ////////////////////////////////////////////////////
 
 /turf/singularity_act()
+	if(in_virtual_safe_zone(src))
+		return 0
 	if(turf_flags & TURF_INTACT)
 		for(var/obj/O in contents) //this is for deleting things like wires contained in the turf
 			if(O.level != 1)
@@ -616,6 +630,8 @@ GLOBAL_LIST_EMPTY(station_turfs)
 			CHECK_TICK
 
 /turf/wave_ex_act(power, datum/wave_explosion/explosion, dir)
+	if(in_virtual_safe_zone(src))
+		return power
 	. = ..()
 	var/affecting_level
 	if(is_shielded())
@@ -685,6 +701,8 @@ GLOBAL_LIST_EMPTY(station_turfs)
 	return
 
 /turf/acid_act(acidpwr, acid_volume)
+	if(in_virtual_safe_zone(src))
+		return 0
 	. = 1
 	var/acid_type = /obj/effect/acid
 	if(acidpwr >= 200) //alien acid power
@@ -734,20 +752,24 @@ GLOBAL_LIST_EMPTY(station_turfs)
 /turf/proc/add_vomit_floor(mob/living/M, toxvomit = NONE, purge_ratio = 0.1)
 
 	var/obj/effect/decal/cleanable/vomit/V = new /obj/effect/decal/cleanable/vomit(src, M.get_static_viruses())
-	//if the vomit combined, apply toxicity and reagents to the old vomit
-	if (QDELETED(V))
-		V = locate() in src
-	if(!V) //the decal was spawned on a wall or groundless turf and promptly qdeleted.
+	// При слиянии декалей выбираем лужу того же типа, чтобы не затронуть следы Пустотника или засохшую рвоту.
+	if(QDELETED(V))
+		for(var/obj/effect/decal/cleanable/vomit/pool in src)
+			if(pool.type == /obj/effect/decal/cleanable/vomit && !QDELETED(pool))
+				V = pool
+				break
+	if(QDELETED(V))
 		return
-	// Apply the proper icon set based on vomit type
-	if(toxvomit == VOMIT_PURPLE)
-		V.icon_state = "vomitpurp_[pick(1,4)]"
+	if(toxvomit == VOMIT_NEBULA)
+		V.icon_state = "vomitnebula_[rand(1, 4)]"
+	else if(toxvomit == VOMIT_PURPLE)
+		V.icon_state = "vomitpurp_[rand(1, 4)]"
 	else if (toxvomit == VOMIT_TOXIC)
-		V.icon_state = "vomittox_[pick(1,4)]"
+		V.icon_state = "vomittox_[rand(1, 4)]"
 	else if (toxvomit == VOMIT_NANITE)
 		V.name = "metallic slurry"
 		V.desc = "A puddle of metallic slurry that looks vaguely like very fine sand. It almost seems like it's moving..."
-		V.icon_state = "vomitnanite_[pick(1,4)]"
+		V.icon_state = "vomitnanite_[rand(1, 4)]"
 	if (purge_ratio && iscarbon(M))
 		clear_reagents_to_vomit_pool(M, V, purge_ratio)
 
@@ -853,6 +875,7 @@ GLOBAL_LIST_EMPTY(station_turfs)
 
 /turf/open/indestructible/honk/Initialize(mapload)
 	. = ..()
+	AddComponent(/datum/component/slippery, 80)
 
 /turf/open/indestructible/honk/Entered(atom/movable/arrived, atom/old_loc, list/atom/old_locs)
 	. = ..()
@@ -880,6 +903,47 @@ GLOBAL_LIST_EMPTY(station_turfs)
 
 /turf/open/indestructible/white
 	icon_state = "white"
+
+/turf/open/indestructible/basalt
+	name = "volcanic floor"
+	icon = 'icons/turf/floors.dmi'
+	icon_state = "basalt"
+	base_icon_state = "basalt"
+	footstep = FOOTSTEP_SAND
+	barefootstep = FOOTSTEP_SAND
+	clawfootstep = FOOTSTEP_SAND
+	heavyfootstep = FOOTSTEP_GENERIC_HEAVY
+	initial_gas_mix = LAVALAND_DEFAULT_ATMOS
+	planetary_atmos = TRUE
+	baseturfs = /turf/open/indestructible/basalt
+	var/floor_variance = 15
+
+/turf/open/indestructible/basalt/Initialize(mapload)
+	. = ..()
+	if(prob(floor_variance))
+		icon_state = "[base_icon_state][rand(0,12)]"
+	switch(icon_state)
+		if("basalt1", "basalt2", "basalt3")
+			set_light(2, 0.6, LIGHT_COLOR_LAVA)
+		if("basalt5", "basalt9")
+			set_light(1.4, 0.6, LIGHT_COLOR_LAVA)
+
+/turf/open/indestructible/snow
+	name = "snow"
+	desc = "Выглядит холодным."
+	icon = 'icons/turf/snow.dmi'
+	icon_state = "snow"
+	base_icon_state = "snow"
+	footstep = FOOTSTEP_SAND
+	barefootstep = FOOTSTEP_SAND
+	clawfootstep = FOOTSTEP_SAND
+	heavyfootstep = FOOTSTEP_GENERIC_HEAVY
+	initial_gas_mix = ICEMOON_DEFAULT_ATMOS
+	planetary_atmos = TRUE
+	slowdown = 0
+	bullet_bounce_sound = null
+	flags_1 = NONE
+	baseturfs = /turf/open/indestructible/snow
 
 /turf/open/space/basic
 

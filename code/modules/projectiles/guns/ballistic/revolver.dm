@@ -140,7 +140,7 @@
 			user.take_bodypart_damage(10,10)
 			user.dropItemToGround(src)
 			return FALSE
-	..()
+	return ..()
 
 /obj/item/gun/ballistic/revolver/detective/wrench_act(mob/living/user, obj/item/I)
 	if(..())
@@ -343,6 +343,7 @@
 	w_class = WEIGHT_CLASS_BULKY
 	weapon_weight = WEAPON_MEDIUM
 	recoil = 1
+	pb_knockback = 3 // У двустволки отбрасывание в упор сильнее
 	force = 10
 	flags_1 = CONDUCT_1
 	slot_flags = ITEM_SLOT_BACK
@@ -998,6 +999,23 @@
 	w_class = WEIGHT_CLASS_BULKY
 	weapon_weight = WEAPON_HEAVY
 	recoil = 5
+
+	unique_reskin = list(
+		"Default" = list(
+			"icon" = 'modular_bluemoon/icons/obj/guns/revolvers.dmi',
+			"icon_state" = "Misericordia",
+		),
+		"Bobr" = list(
+			"icon" = 'modular_bluemoon/icons/bitrunning/guns_32.dmi',
+			"icon_state" = "bobr",
+		),
+	)
+
+/obj/item/gun/ballistic/revolver/Misericordia/bobr
+	name = "\improper Bobr 12 GA revolver"
+	desc = "An outdated sidearm rarely seen in use by some members of the CIN. A revolver type design with a five shell cylinder. That's right, shell, this one shoots twelve gauge."
+	icon = 'modular_bluemoon/icons/bitrunning/guns_32.dmi'
+	icon_state = "bobr"
 
 /obj/item/gun/ballistic/revolver/Sanctum_Officium
 	name = "\improper Sanctum Officium "

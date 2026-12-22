@@ -58,8 +58,6 @@ GLOBAL_LIST_EMPTY(bark_random_list)
 GLOBAL_LIST_INIT(mutant_reference_list, list(
 	"tail_lizard" = GLOB.tails_list_lizard,
 	"waggingtail_lizard" = GLOB.animated_tails_list_lizard,
-	"tail_human" = GLOB.tails_list_human,
-	"waggingtail_human" = GLOB.animated_tails_list_human,
 	"spines" = GLOB.spines_list,
 	"waggingspines" = GLOB.animated_spines_list,
 	"snout" = GLOB.snouts_list,
@@ -91,7 +89,6 @@ GLOBAL_LIST_INIT(mutant_reference_list, list(
 
 //references wag types to regular types, wings open to wings, etc
 GLOBAL_LIST_INIT(mutant_transform_list, list("wingsopen" = "wings",
-	"waggingtail_human" = "tail_human",
 	"waggingtail_lizard" = "tail_lizard",
 	"waggingspines" = "spines",
 	"mam_waggingtail" = "mam_tail"))
@@ -381,7 +378,7 @@ GLOBAL_LIST_INIT(mob_laughs_ru, list("Обычный", "Мужской", "Жен
 //locked parts are those that your picked species requires to have
 //unlocked parts are those that anyone can choose on customisation regardless
 //parts not in unlocked, but in all, are thus locked
-GLOBAL_LIST_INIT(all_mutant_parts, list("tail_lizard" = "Tail", "mam_tail" = "Tail", "tail_human" = "Tail", "snout" = "Snout", "frills" = "Frills", "spines" = "Spines", "mam_body_markings" = "Species Markings" , "mam_ears" = "Ears", "ears" = "Ears", "mam_snouts" = "Snout", "legs" = "Legs", "deco_wings" = "Decorative Wings", "insect_wings" = "Insect Wings", "insect_fluff" = "Neck And Spine", "taur" = "Tauric Body", "insect_markings" = "Insect Markings", "wings" = "Wings", "arachnid_legs" = "Arachnid Legs", "arachnid_spinneret" = "Spinneret", "arachnid_mandibles" = "Mandibles", "xenohead" = "Caste Head", "xenotail" = "Tail", "xenodorsal" = "Dorsal Spines", "ipc_screen" = "Screen", "ipc_antenna" = "Antenna", "meat_type" = "Meat Type", "horns" = "Horns"))
+GLOBAL_LIST_INIT(all_mutant_parts, list("tail_lizard" = "Tail", "mam_tail" = "Tail", "snout" = "Snout", "frills" = "Frills", "spines" = "Spines", "mam_body_markings" = "Species Markings" , "mam_ears" = "Ears", "ears" = "Ears", "mam_snouts" = "Snout", "legs" = "Legs", "deco_wings" = "Decorative Wings", "insect_wings" = "Insect Wings", "insect_fluff" = "Neck And Spine", "taur" = "Tauric Body", "insect_markings" = "Insect Markings", "wings" = "Wings", "arachnid_legs" = "Arachnid Legs", "arachnid_spinneret" = "Spinneret", "arachnid_mandibles" = "Mandibles", "xenohead" = "Caste Head", "xenotail" = "Tail", "xenodorsal" = "Dorsal Spines", "ipc_screen" = "Screen", "ipc_antenna" = "Antenna", "meat_type" = "Meat Type", "horns" = "Horns"))
 GLOBAL_LIST_INIT(unlocked_mutant_parts, list("horns", "insect_fluff"))
 GLOBAL_LIST_INIT(mismatched_toggle_parts, list("xenohead", "xenodorsal"))
 
@@ -399,6 +396,26 @@ GLOBAL_LIST_INIT(nongendered_limb_types, list("fly", "zombie" ,"synth", "shadow"
 
 //list of eye types, corresponding to a respective left and right icon state for the set of eyes
 GLOBAL_LIST_INIT(eye_types, list("normal", "wide", "far", "big", "insect", "moth", "double", "double2", "double3", "dragon", "spider", "cyclops", "bigcyclops", "skrell", "slime", "third", "thirdbig", "spectre", "vox", "shadekin", "teshari", "noodle", "none"))
+
+//стили моргания и подписи к ним
+GLOBAL_LIST_INIT(blink_styles, list(
+	BLINK_STYLE_NORMAL = "Обычное (горизонтальное)",
+	BLINK_STYLE_VERTICAL = "Вертикальное",
+	BLINK_STYLE_FLICKER = "Мерцающее",
+	BLINK_STYLE_WINK_LEFT = "Подмигивание левым глазом",
+	BLINK_STYLE_WINK_RIGHT = "Подмигивание правым глазом",
+	BLINK_STYLE_ALTERNATING = "Попеременное",
+	BLINK_STYLE_DOUBLE = "Двойное",
+))
+
+//доступные скорости моргания (проценты от базовой)
+GLOBAL_LIST_INIT(blink_speeds, alist(
+	BLINK_SPEED_MIN = "Очень медленно (0.5×)",
+	75 = "Медленно (0.75×)",
+	BLINK_SPEED_NORMAL = "Обычно (1×)",
+	150 = "Быстро (1.5×)",
+	BLINK_SPEED_MAX = "Очень быстро (2×)",
+))
 
 //list linking bodypart bitflags to their actual names
 GLOBAL_LIST_INIT(bodypart_names, list(num2text(HEAD) = "Head", num2text(CHEST) = "Chest", num2text(LEG_LEFT) = "Left Leg", num2text(LEG_RIGHT) = "Right Leg", num2text(ARM_LEFT) = "Left Arm", num2text(ARM_RIGHT) = "Right Arm"))

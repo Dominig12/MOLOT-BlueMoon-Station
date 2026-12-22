@@ -19,8 +19,16 @@
 	description = "Расширяем границы физики — по одному удару бензопилой."
 	informing_radio_channels = list(RADIO_CHANNEL_ENGINEERING)
 	prereq_ids = list("engineering", "emp_basic")
-	design_ids = list("engine_goggles", "magboots", "forcefield_projector", "weldingmask" , "rcd_loaded", "rpd",
-	"rcd_upgrade_frames", "rcd_upgrade_simple_circuits", "rcd_ammo_large", "sheetifier")
+	design_ids = list("engine_goggles", "magboots", "forcefield_projector", "weldingmask" , "rcd_loaded", "rcd_ammo_large", "rcd_upgrade_frames", "rpd", "sheetifier")
+	research_costs = list(TECHWEB_POINT_TYPE_GENERIC = 4000)
+
+/datum/techweb_node/rcd_upgrade
+	id = "rcd_upgrade"
+	display_name = "RCD upgrade"
+	description = "Продвинутые улучшения для Rapid Construction Device."
+	informing_radio_channels = list(RADIO_CHANNEL_ENGINEERING)
+	prereq_ids = list("adv_engi")
+	design_ids = list("rcd_upgrade_simple_circuits", "rcd_upgrade_anti_interrupt", "rcd_upgrade_cooling")
 	research_costs = list(TECHWEB_POINT_TYPE_GENERIC = 4000)
 
 /datum/techweb_node/anomaly
@@ -44,7 +52,7 @@
 /datum/techweb_node/adv_power
 	id = "adv_power"
 	display_name = "Advanced Power Manipulation"
-	description = "Как получить больше разрядов."
+	description = "Как добыть побольше электричества."
 	informing_radio_channels = list(RADIO_CHANNEL_SCIENCE, RADIO_CHANNEL_ENGINEERING)
 	prereq_ids = list("engineering")
 	design_ids = list("smes", "super_cell", "hyper_cell", "super_capacitor", "superpacman", "mrspacman", "power_turbine", "power_turbine_console", "power_compressor", "circulator", "teg")

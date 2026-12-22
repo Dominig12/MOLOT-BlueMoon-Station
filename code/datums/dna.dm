@@ -78,6 +78,7 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 		SSquirks.AssignQuirks(destination, destination.client, TRUE, TRUE, null, FALSE, destination)
 	if(ishuman(destination))
 		var/mob/living/carbon/human/H = destination
+		H.update_sprite_height()
 		H.give_genitals(TRUE)//This gives the body the genitals of this DNA. Used for any transformations based on DNA
 		if(ishuman(holder) && !QDELETED(holder))
 			var/mob/living/carbon/human/source = holder
@@ -417,9 +418,13 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 	uni_identity = generate_uni_identity()
 	unique_enzymes = generate_unique_enzymes()
 
+/// Old genetic records can still contain the discontinued lizard group.
+/datum/dna/proc/set_blood_type(new_blood_type)
+	blood_type = new_blood_type == "L" ? (species?.exotic_bloodtype || random_blood_type()) : new_blood_type
+
 /datum/dna/proc/initialize_dna(newblood_type, skip_index = FALSE)
 	if(newblood_type)
-		blood_type = newblood_type
+		set_blood_type(newblood_type)
 	unique_enzymes = generate_unique_enzymes()
 	uni_identity = generate_uni_identity()
 	if(!skip_index) //I hate this
@@ -514,7 +519,7 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 		dna.unique_enzymes = dna.generate_unique_enzymes()
 
 	if(newblood_type)
-		dna.blood_type = newblood_type
+		dna.set_blood_type(newblood_type)
 
 	if(ui)
 		dna.uni_identity = ui
@@ -555,7 +560,7 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 		dna.species = new rando_race()
 
 //proc used to update the mob's appearance after its dna UI has been changed
-/mob/living/carbon/proc/updateappearance(icon_update=1, mutcolor_update=0, mutations_overlay_update=0)
+/mob/living/carbon/proc/updateappearance(icon_update=1, mutcolor_update=0, mutations_overlay_update=0, restore_hair_paint = FALSE)
 	if(!has_dna())
 		return
 
@@ -569,7 +574,7 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 		else
 			set_gender(NEUTER, TRUE, forced = TRUE)
 
-/mob/living/carbon/human/updateappearance(icon_update=1, mutcolor_update=0, mutations_overlay_update=0)
+/mob/living/carbon/human/updateappearance(icon_update=1, mutcolor_update=0, mutations_overlay_update=0, restore_hair_paint = FALSE)
 	..()
 	var/structure = dna.uni_identity
 	hair_color = sanitize_hexcolor(getblock(structure, DNA_HAIR_COLOR_BLOCK))
@@ -579,6 +584,8 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 	right_eye_color = sanitize_hexcolor(getblock(structure, DNA_RIGHT_EYE_COLOR_BLOCK))
 	facial_hair_style = GLOB.facial_hair_styles_list[deconstruct_block(getblock(structure, DNA_FACIAL_HAIR_STYLE_BLOCK), GLOB.facial_hair_styles_list.len)]
 	hair_style = GLOB.hair_styles_list[deconstruct_block(getblock(structure, DNA_HAIR_STYLE_BLOCK), GLOB.hair_styles_list.len)]
+	if(restore_hair_paint)
+		restore_hair_paint_appearance()
 	if(icon_update)
 		update_body()
 		update_hair()
@@ -688,7 +695,16 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 	if(HAS_TRAIT(src, TRAIT_ROBOTIC_ORGANISM))
 		return
 	// BLUEMOON ADD END
-	var/mutation = pick(candidates)
+	var/list/random_candidates = list()
+	for(var/mutation_candidate in candidates)
+		var/datum/mutation/human/mutation = mutation_candidate
+		if(!istype(mutation))
+			mutation = GET_INITIALIZED_MUTATION(mutation_candidate)
+		if(mutation?.random_mutation)
+			random_candidates += mutation.type
+	if(!length(random_candidates))
+		return
+	var/mutation = pick(random_candidates)
 	. = dna.add_mutation(mutation)
 
 /mob/living/carbon/proc/easy_randmut(quality = POSITIVE + NEGATIVE + MINOR_NEGATIVE, scrambled = TRUE, sequence = TRUE, exclude_monkey = TRUE)
@@ -707,7 +723,7 @@ GLOBAL_DATUM(dna_for_copying, /datum/dna)
 		mutations += GLOB.not_good_mutations
 	var/list/possible = list()
 	for(var/datum/mutation/human/A in mutations)
-		if((!sequence || dna.mutation_in_sequence(A.type)) && !dna.get_mutation(A.type))
+		if(A.random_mutation && (!sequence || dna.mutation_in_sequence(A.type)) && !dna.get_mutation(A.type))
 			possible += A.type
 	if(exclude_monkey)
 		possible.Remove(RACEMUT)

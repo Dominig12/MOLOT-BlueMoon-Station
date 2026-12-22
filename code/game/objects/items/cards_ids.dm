@@ -96,6 +96,8 @@
 		return
 	if(istype(A, /obj/item/storage) && !(istype(A, /obj/item/storage/lockbox) || istype(A, /obj/item/storage/pod) || istype(A, /obj/item/storage/pod_luxury)))
 		return
+	if(in_virtual_safe_zone(A))
+		return
 	if(!uses)
 		user.visible_message(span_warning("[src] вспыхивает с небольшой искрой. Карта сожжена!"))
 		playsound(src, 'sound/effects/light_flicker.ogg', 100, 1)
@@ -682,15 +684,16 @@
 	if(!proximity)
 		return
 	if(istype(O, /obj/item/card/id) && !uses)
-		to_chat(usr, "<span class='notice'>Микросканеры устройства издают отрицательное жужжание при попытке использовать их ещё раз.</span>")
+		to_chat(user, "<span class='notice'>Микросканеры устройства издают отрицательное жужжание при попытке использовать их ещё раз.</span>")
 		playsound(src, 'sound/effects/light_flicker.ogg', 100, 1)
 		return
 	if(istype(O, /obj/item/card/id))
 		var/obj/item/card/id/I = O
 		src.access |= I.access
 		uses = max(uses - 1, 0)
-		to_chat(usr, "<span class='notice'>Микросканеры устройства активизируются при проведении ею по Идентификационной Карте и копируют её доступ.</span>")
+		to_chat(user, "<span class='notice'>Микросканеры устройства активизируются при проведении ею по Идентификационной Карте и копируют её доступ.</span>")
 		playsound(src, 'sound/effects/light_flicker.ogg', 100, 1)
+		log_grief("Syndicate ID [src] used by [key_name(user)] to copy accesses from [I] ([I.registered_name || "unknown"]) at [AREACOORD(user)], uses left [uses]")
 
 /obj/item/card/id/syndicate/attack_self(mob/user)
 	if(isliving(user) && user.mind)
@@ -1302,6 +1305,10 @@
 	if(registered_account)
 		registered_account.bank_cards -= src
 	return ..()
+
+/obj/item/card/id/departmental_budget/attack_self(mob/user)
+	. = ..()
+	log_grief("Departmental budget card ([department_name], [department_ID]) used (attack_self) by [key_name(user)] at [AREACOORD(user)]")
 
 /obj/item/card/id/departmental_budget/update_label()
 	return

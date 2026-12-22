@@ -95,7 +95,7 @@
 /obj/item/mod/module/magnetic_harness/Initialize(mapload)
 	. = ..()
 	if(!guns_typecache)
-		guns_typecache = typecacheof(list(/obj/item/gun/ballistic, /obj/item/gun/energy, /obj/item/gun/grenadelauncher, /obj/item/gun/chem, /obj/item/gun/syringe))
+		guns_typecache = typecacheof(list(/obj/item/gun/ballistic, /obj/item/gun/energy, /obj/item/gun/grenadelauncher, /obj/item/gun/chem, /obj/item/gun/syringe, /obj/item/gun/microfusion))
 
 /obj/item/mod/module/magnetic_harness/on_install()
 	. = ..()
@@ -272,7 +272,7 @@
 	if(attack_type & ATTACK_TYPE_MELEE)
 		ap_for_drain *= MOD_SHIELD_MELEE_AP_MULTIPLIER
 	var/charge_drain = (damage * ap_for_drain) * used_modificator
-	mod.subtract_charge(charge_drain)
+	mod.subtract_charge(charge_drain * (mod.get_module_power_factor() || 1))
 
 /obj/item/mod/module/energy_shield/on_activation()
 	. = ..()

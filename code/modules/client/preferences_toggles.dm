@@ -210,7 +210,7 @@ TOGGLE_CHECKBOX(/datum/verbs/menu/Settings/Sound, Toggle_Soundscape)()
 	else
 		to_chat(usr, "You will no longer hear ambient sounds.")
 		SSambience.remove_ambience_client(src)
-		usr.stop_sound_channel(CHANNEL_AMBIENCE)
+		usr.client?.stop_ambience_channels()
 	SSblackbox.record_feedback("nested tally", "preferences_verb", 1, list("Toggle Ambience", "[usr.client.prefs.toggles & SOUND_AMBIENCE ? "Enabled" : "Disabled"]")) //If you are copy-pasting this, ensure the 2nd parameter is unique to the new proc!
 /datum/verbs/menu/Settings/Sound/Toggle_Soundscape/Get_checked(client/C)
 	return C.prefs.toggles & SOUND_AMBIENCE
@@ -270,6 +270,17 @@ TOGGLE_CHECKBOX(/datum/verbs/menu/Settings/Sound, toggle_bark)()
 	SSblackbox.record_feedback("nested tally", "preferences_verb", 1, list("Toggle Vocal Barks", "[usr.client.prefs.toggles & SOUND_BARK ? "Enabled" : "Disabled"]"))
 /datum/verbs/menu/Settings/Sound/toggle_bark/Get_checked(client/C)
 	return C.prefs.toggles & SOUND_BARK
+
+TOGGLE_CHECKBOX(/datum/verbs/menu/Settings/Sound, toggle_tts)()
+	set name = "Hear/Silence Text-to-Speech (TTS)"
+	set category = "Preferences.Sounds"
+	set desc = "Озвучка текста в голос (TTS), например голос Поли"
+	usr.client.prefs.sound_toggles ^= SOUND_TTS
+	usr.client.prefs.save_pref_var("sound_toggles")
+	to_chat(usr, "Вы [(usr.client.prefs.sound_toggles & SOUND_TTS) ? "теперь будете слышать" : "больше не будете слышать"] озвучку TTS.")
+	SSblackbox.record_feedback("nested tally", "preferences_verb", 1, list("Toggle Text-to-Speech", "[usr.client.prefs.sound_toggles & SOUND_TTS ? "Enabled" : "Disabled"]"))
+/datum/verbs/menu/Settings/Sound/toggle_tts/Get_checked(client/C)
+	return C.prefs.sound_toggles & SOUND_TTS
 
 TOGGLE_CHECKBOX(/datum/verbs/menu/Settings/Sound, toggleeatingnoise)()
 	set name = "Toggle Eating Noises"

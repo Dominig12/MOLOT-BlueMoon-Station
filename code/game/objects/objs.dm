@@ -78,6 +78,10 @@
 
 	. = ..() //Do this after, else mat datums is mad.
 
+	if(in_virtual_safe_zone(src))
+		resistance_flags |= INDESTRUCTIBLE | LAVA_PROOF | FIRE_PROOF | UNACIDABLE | ACID_PROOF
+		flags_1 |= NODECONSTRUCT_1
+
 	if (set_obj_flags)
 		var/flagslist = splittext(set_obj_flags,";")
 		var/list/string_to_objflag = GLOB.bitfields["obj_flags"]
@@ -387,7 +391,7 @@
 		for (var/i in armorlist)
 			pickerlist += list(list("value" = armorlist[i], "name" = i))
 
-		var/list/result = presentpicker(usr, "Modify armor", "Modify armor: [src]", Button1="Save", Button2 = "Cancel", Timeout=FALSE, inputtype = "text", values = pickerlist)
+		var/list/result = presentpicker(usr, "Изменить броню", "Изменение брони: [src]", Button1="Сохранить", Button2 = "Отмена", Timeout=FALSE, inputtype = "text", values = pickerlist)
 
 		if (islist(result))
 			if (result["button"] != 2) // If the user pressed the cancel button

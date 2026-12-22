@@ -23,6 +23,8 @@
 	. = ..()
 
 	forge_objectives()
+	if(isnull(owner.current))
+		return
 	owner.current.AddComponent(/datum/component/npc_friendly)
 
 	if(iscarbon(owner.current))
@@ -54,8 +56,14 @@
 	return ..()
 
 /datum/objective/bitrunning_glitch_fluff/check_completion()
+	var/mob/living/carbon/owner_mob = owner.current
+	if(isnull(owner_mob) || !is_virtual_domain(owner_mob))
+		return FALSE
+
 	for(var/mob/living/carbon/other in GLOB.alive_mob_list)
-		if(other != owner.current && other.client)
+		if(other == owner_mob || !other.client || other.z != owner_mob.z)
+			continue
+		if(is_virtual_domain(other))
 			return FALSE
 
 	return TRUE
@@ -99,18 +107,38 @@
 		stack_trace("на эту роль допускаются только люди")
 		return
 
+	var/mob/living/carbon/human/player = owner.current
+	var/bundle = pick("Оружие", "Спящий Карп")
+
+	if(bundle == "Спящий Карп")
+		preview_outfit = /datum/outfit/cyber_police/carp
+
 	convert_agent()
 
-	var/datum/martial_art/the_sleeping_carp/carp = new(src)
-	carp.teach(owner.current)
+	if(bundle == "Спящий Карп")
+		var/datum/martial_art/the_sleeping_carp/carp = new(src)
+		carp.teach(player)
+		to_chat(player, span_notice("Вас обучили тайному мастерству 'Карп' перед загрузкой."))
+	else
+		to_chat(player, span_notice("Оружие уже в рюкзаке, накажите их."))
 
 /datum/outfit/cyber_police
 	name = ROLE_CYBER_POLICE
-	glasses = /obj/item/clothing/glasses/sunglasses
+	glasses = /obj/item/clothing/glasses/night
 	gloves = /obj/item/clothing/gloves/color/black
 	id = /obj/item/card/id/advanced
 	shoes = /obj/item/clothing/shoes/laceup
 	uniform = /obj/item/clothing/under/suit/black_really
+	back = /obj/item/storage/backpack/security
+	backpack_contents = list(
+		/obj/item/gun/ballistic/automatic/pistol = 1,
+		/obj/item/ammo_box/magazine/m10mm = 1,
+	)
+	l_hand = /obj/item/gun/ballistic/automatic/wt550/standart
+
+/datum/outfit/cyber_police/carp
+	backpack_contents = null
+	l_hand = null
 
 /datum/outfit/cyber_police/pre_equip(mob/living/carbon/human/user, visuals_only)
 	if(!visuals_only)
@@ -146,12 +174,12 @@
 
 /datum/outfit/cyber_police/tactical
 	name = ROLE_CYBER_TAC
-	suit = /obj/item/clothing/suit/armor/vest
-	head = /obj/item/clothing/head/helmet/swat
-	l_hand = /obj/item/gun/ballistic/automatic/pistol
-
-/datum/outfit/cyber_police/tactical/post_equip(mob/living/carbon/human/user, visuals_only)
-	. = ..()
+	back = /obj/item/mod/control/pre_equipped/elite
+	backpack_contents = null
+	l_hand = /obj/item/gun/ballistic/automatic/m90
+	l_pocket = /obj/item/ammo_box/magazine/m556
+	r_pocket = /obj/item/ammo_box/magazine/m556
+	implants = list(/obj/item/implant/weapons_auth)
 
 /datum/antagonist/domain_ghost_actor
 	name = "Virtual Domain Actor"
@@ -162,6 +190,8 @@
 
 /datum/antagonist/domain_ghost_actor/on_gain()
 	. = ..()
+	if(isnull(owner.current))
+		return
 	owner.current.AddComponent(/datum/component/npc_friendly)
 	if(ishuman(owner.current))
 		grant_virtual_domain_access(owner.current)
@@ -278,7 +308,7 @@
 	if(QDELETED(src) || QDELETED(rocket_target) || stat == DEAD)
 		return
 	for(var/i in 1 to 3)
-		if(QDELETED(rocket_target))
+		if(QDELETED(src) || stat == DEAD || QDELETED(rocket_target))
 			break
 		shoot_with_projectile(rocket_target, /obj/item/projectile/bullet/a84mm)
 		sleep(1)

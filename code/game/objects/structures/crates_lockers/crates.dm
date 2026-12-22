@@ -187,6 +187,9 @@
 	icon = 'icons/obj/storage/freezer.dmi'
 	icon_state = "freezer"
 
+/obj/structure/closet/crate/freezer/update_icon_state()
+	icon_state = "[initial(icon_state)][opened ? "_open" : ""]"
+
 //Snowflake organ freezer code
 //Order is important, since we check source, we need to do the check whenever we have all the organs in the crate
 
@@ -212,6 +215,9 @@
 	icon = 'icons/obj/crates.dmi'
 	icon_state = "surgery"
 
+/obj/structure/closet/crate/freezer/blood/update_icon_state()
+	icon_state = "[initial(icon_state)][opened ? "open" : ""]"
+
 /obj/structure/closet/crate/freezer/blood/fake
 	should_populate_contents = FALSE
 
@@ -219,17 +225,18 @@
 	. = ..()
 	new /obj/item/reagent_containers/blood(src)
 	new /obj/item/reagent_containers/blood(src)
+	new /obj/item/reagent_containers/blood/APlus(src)
 	new /obj/item/reagent_containers/blood/AMinus(src)
 	new /obj/item/reagent_containers/blood/BMinus(src)
 	new /obj/item/reagent_containers/blood/BPlus(src)
+	new /obj/item/reagent_containers/blood/ABMinus(src)
+	new /obj/item/reagent_containers/blood/ABPlus(src)
 	new /obj/item/reagent_containers/blood/OMinus(src)
 	new /obj/item/reagent_containers/blood/OPlus(src)
-	new /obj/item/reagent_containers/blood/lizard(src)
 	new /obj/item/reagent_containers/blood/jellyblood(src)
 	new /obj/item/reagent_containers/blood/insect(src)
 	new /obj/item/reagent_containers/blood/synthetics(src)
-	for(var/i in 1 to 3)
-		new /obj/item/reagent_containers/blood/random(src)
+	new /obj/item/reagent_containers/blood/random(src)
 
 /obj/structure/closet/crate/freezer/surplus_limbs
 	name = "surplus prosthetic limbs"

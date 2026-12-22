@@ -137,6 +137,8 @@
 	. = TRUE
 
 	switch (action)
+		if ("requestAiControlCode")
+			return issue_ai_control_code(usr)
 		if ("answerMessage")
 			if (!authenticated(usr))
 				return
@@ -310,7 +312,7 @@
 			var/list/data = econ_payed_ert(id)
 			var/datum/economy_department/cargo/cargo = SSeconomy.get_department(ACCOUNT_CAR)
 			if (data && cargo?.pay_ert(id, usr))
-				minor_announce("[econ_public_name(usr)] вызвал [data["name"]] за [data["price"]] кредитов")
+				minor_announce("[econ_public_name(usr)] вызывает [data["name"]] за [data["price"]] кредитов")
 				message_admins("[ADMIN_LOOKUPFLW(usr)] purchased ERT: [data["name"]].")
 				SSblackbox.record_feedback("text", "ert_purchase", 1, data["name"])
 				state = STATE_MAIN
@@ -353,7 +355,7 @@
 
 			message_admins("[ADMIN_LOOKUPFLW(usr)] toggled Syndicate Displays")
 			priority_announce("Синдикат берёт Космическую Станцию в свою ответственность.", null, 'sound/machines/AISyndiHack.ogg')
-			var/obj/machinery/computer/communications/C = locate() in GLOB.machines
+			var/obj/machinery/computer/communications/C = locate() in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/computer/communications)
 			if(C)
 				C.post_status("alert", "synd")
 			for(var/mob/living/silicon/silicon as anything in GLOB.silicon_mobs)
@@ -376,7 +378,7 @@
 
 			message_admins("[ADMIN_LOOKUPFLW(usr)] toggled InteQ Displays")
 			priority_announce("InteQ открыто объявляет притязание на [station_name()].", null, 'sound/announcer/classic/_admin_war_pizdec.ogg')
-			var/obj/machinery/computer/communications/C = locate() in GLOB.machines
+			var/obj/machinery/computer/communications/C = locate() in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/computer/communications)
 			if(C)
 				C.post_status("alert", "inteq")
 			for(var/mob/living/silicon/silicon as anything in GLOB.silicon_mobs)
@@ -538,6 +540,7 @@
 
 	var/has_connection = has_communication()
 	data["hasConnection"] = has_connection
+	data["canIssueAiControlCode"] = can_issue_ai_control_code(user)
 
 	// if(!SSjob.assigned_captain && !SSjob.safe_code_requested && SSid_access.spare_id_safe_code && has_connection)
 	// 	data["canRequestSafeCode"] = TRUE

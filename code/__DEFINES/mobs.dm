@@ -22,6 +22,11 @@
 #define BLOOD_VOLUME_BAD			336
 #define BLOOD_VOLUME_SURVIVE		183
 
+/// Leave the blood group to the usual random roll when creating the character.
+#define BLOOD_TYPE_RANDOM "Random"
+#define BLOOD_TYPE_A_VIRUS_RESISTANCE 2
+#define BLOOD_TYPE_B_STAMINA_BONUS 5
+
 // Sizes of mobs, used by mob/living/var/mob_size
 #define MOB_SIZE_TINY 0
 #define MOB_SIZE_SMALL 1
@@ -76,6 +81,9 @@
 #define DEFAULT_BODYPART_ICON 'icons/mob/human_parts.dmi'
 #define DEFAULT_BODYPART_ICON_ORGANIC 'modular_bluemoon/icons/mob/human/species.dmi' // BLUEMOON CHANGES - was 'icons/mob/human_parts_greyscale.dmi'
 #define DEFAULT_BODYPART_ICON_ROBOTIC 'icons/mob/augmentation/augments.dmi'
+#define VOX_BODY_COLOR_DEFAULT "526D29" // Bluemoon ADD: Choosing the natural shade uses the original, unmodified body art.
+#define VOX_LIMB_COLOR_DEFAULT "526D29" // Bluemoon ADD: Цвет конечностей по умолчанию возвращает оригинальную окраску модели.
+#define VOX_TAIL_COLOR_DEFAULT "526D29" // Bluemoon ADD: Цвет хвоста по умолчанию возвращает естественную окраску модели.
 
 #define MONKEY_BODYPART  "monkey"
 #define ALIEN_BODYPART   "alien"
@@ -109,6 +117,8 @@
 #define BRAIN_DAMAGE_MILD   20
 #define BRAIN_DAMAGE_SEVERE 100
 #define BRAIN_DAMAGE_DEATH  200
+/// С этого урона мозга моргание перестаёт быть синхронным у обоих глаз.
+#define BRAIN_DAMAGE_ASYNC_BLINKING 60
 
 #define BRAIN_TRAUMA_MILD /datum/brain_trauma/mild
 #define BRAIN_TRAUMA_SEVERE /datum/brain_trauma/severe
@@ -174,6 +184,7 @@
 // Nutrition levels for humans
 #define NUTRITION_LEVEL_FAT		 600
 #define NUTRITION_LEVEL_FULL	 550
+#define SYNTH_GQ_PER_NUTRITION	 154 // фиксированный расход синтетика: 1 nutrition = 154 GQ, независимо от ёмкости батареи
 #define NUTRITION_LEVEL_WELL_FED 450
 #define NUTRITION_LEVEL_FED		 350
 #define NUTRITION_LEVEL_HUNGRY	 250

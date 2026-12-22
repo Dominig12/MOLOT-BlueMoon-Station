@@ -17,6 +17,9 @@
 #define ROLE_REV_HEAD				"Head Revolutionary"
 #define ROLE_REV_SUCCESSFUL			"Victorious Revolutionary"
 #define ROLE_ALIEN					"xenomorph"
+#define ROLE_NIGHTMARE				"Nightmare"
+#define ROLE_FUGITIVE				"Fugitive"
+#define ROLE_SWARMER				"swarmer"
 #define ROLE_PAI					"pAI"
 #define ROLE_CULTIST				"cultist"
 #define ROLE_HERETIC				"Heretic"
@@ -26,6 +29,7 @@
 #define ROLE_MONKEY					"monkey"
 #define ROLE_ABDUCTOR				"abductor"
 #define ROLE_REVENANT				"revenant"
+#define ROLE_VOIDWALKER				"Voidwalker"
 #define ROLE_QAREEN					"qareen"
 #define ROLE_RAT_KING				"rat king"
 #define ROLE_DEVIL					"devil"
@@ -56,6 +60,7 @@
 #define ROLE_GHOSTROLE				"ghostrole"
 #define ROLE_MINOR_ANTAG			"minorantag"
 #define ROLE_RESPAWN				"respawnsystem"
+#define ROLE_APPEARANCE_PAINT		"Appearance Paint"
 #define ROLE_SYNDICATE				"Syndicate"
 #define ROLE_GHOSTROLE_INTEQ		"Space InteQ"
 //Define for disabling individual antagonists for dynamic
@@ -74,12 +79,17 @@ GLOBAL_LIST_INIT(special_roles, list(
 	ROLE_MALF,
 	ROLE_REV = /datum/game_mode/revolution,
 	ROLE_ALIEN,
+	ROLE_NIGHTMARE,
+	ROLE_FUGITIVE,
+	ROLE_SWARMER,
+	ROLE_GLITCH,
 	ROLE_CULTIST = /datum/game_mode/cult,
 	ROLE_BLOB,
 	ROLE_NINJA,
 	ROLE_HK47,
 	ROLE_MONKEY = /datum/game_mode/monkey,
 	ROLE_REVENANT,
+	ROLE_VOIDWALKER,
 	ROLE_RAT_KING,
 	ROLE_ABDUCTOR,
 	ROLE_DEVIL = /datum/game_mode/devil,
@@ -104,6 +114,15 @@ GLOBAL_LIST_INIT(special_roles, list(
 #define ANTAG_PRIORITY_DISABLED	-1
 #define ANTAG_PRIORITY_HIGH		0
 #define ANTAG_PRIORITY_LOW		1
+
+// Этапы выдачи роли: одна и та же роль может быть выбрана на старте раунда,
+// в его ходе или при позднем прибытии. Карточки в разных группах меню
+// независимы: выключение роли на одном этапе не трогает остальные (см.
+// prefs.be_special_stage_disabled), be_special при этом остаётся общим
+// списком включённых ролей и их приоритета.
+#define ANTAG_STAGE_ROUNDSTART	"roundstart"
+#define ANTAG_STAGE_MIDROUND	"midround"
+#define ANTAG_STAGE_LATEJOIN	"latejoin"
 
 //Job defines for what happens when you fail to qualify for any job during job selection
 #define BEOVERFLOW 	1

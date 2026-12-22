@@ -46,15 +46,14 @@
 	icon_state = "hardsuit-exploration"
 	item_state = "hardsuit-exploration"
 	name = "Ranger hardsuit"
-	desc = "Продвинутый скафандр для защиты от космоса, его угроз, шальных пуль членов эскадрона и пролитого виски."
-	slowdown = 0.5
+	desc = "Подвижный продвинутый скафандр со встроенным хранилищем для защиты от космоса, его угроз, шальных пуль членов эскадрона и пролитого виски."
 	armor_type = /datum/armor/hardsuit_security
 	brc_mitigation_bonus = 10  // BLUEMOON ADD
 	allowed = list(/obj/item/gun, /obj/item/ammo_box, /obj/item/ammo_casing, /obj/item/melee/baton, /obj/item/melee/transforming/energy/sword/saber, /obj/item/restraints/handcuffs, /obj/item/tank/internals)
 	helmettype = /obj/item/clothing/head/helmet/space/hardsuit/exploration
 	mob_overlay_icon = 'modular_bluemoon/icons/mob/clothing/suit.dmi'
 	icon = 'modular_bluemoon/icons/obj/clothing/suit.dmi'
-	anthro_mob_worn_overlay = 'modular_bluemoon/icons/mob/clothing/suit.dmi'
+	anthro_mob_worn_overlay = 'modular_bluemoon/icons/mob/clothing/suit_digi.dmi'
 
 /obj/item/clothing/suit/space/hardsuit/exploration/ComponentInitialize()
 	. = ..()
@@ -108,6 +107,7 @@
 	parent_armor_type = /obj/item/clothing/suit/armor/vanguard
 	kit_slot_flag = ITEM_SLOT_OCLOTHING
 	kit_prefix = "combined"
+	icon_state = "vanguard_armor"
 
 /obj/item/armorkit/vanguard/helmet
 	name = "Combined headgear kit"
@@ -115,6 +115,16 @@
 	parent_armor_type = /obj/item/clothing/head/helmet/vanguard
 	kit_slot_flag = ITEM_SLOT_HEAD
 	kit_prefix = "combined"
+	icon_state = "vangurad_helmet"
+
+/obj/item/armorkit/vanguard/uniform
+	name = "Combined headgear kit"
+	desc = "Стандартизированный эскадронами Авангарда набор гибких бронепластин и тюбиков нано-клея. Данная вариация предназначена для укрепления униформы."
+	parent_armor_type = /obj/item/clothing/under/syndicate/combat/exp
+	kit_slot_flag = ITEM_SLOT_ICLOTHING
+	kit_prefix = "combined"
+	icon_state = "vanguard_form"
+
 
 /datum/component/storage/concrete/ranger_hardsuit/attackby(datum/source, obj/item/I, mob/user, params)
 	if(istype(I, /obj/item/slimepotion) && user?.a_intent == INTENT_HARM)

@@ -7,6 +7,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/default_slot = 1				//Holder so it doesn't default to slot 1, rather the last one used
 	var/max_save_slots = 40
 	var/character_slot_name = ""
+	var/syndimatic_character_id
 	var/last_ip
 	/// Last CID the person was seen on
 	var/last_id
@@ -14,7 +15,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/log_clicks = FALSE
 	/// Characters they have joined the round under - Lazylist of names
 	var/list/characters_joined_as
-	/// Slots they have joined the round under - Lazylist of numbers
+	// Слоты, которыми игрок вошёл в смену. Ключ — номер слота строкой, значение — данные для сохранения в конце смены.
 	var/list/slots_joined_as
 	/// Are we currently subject to respawn restrictions? Usually set by us using the "respawn" verb, but can be lifted by admins.
 	var/respawn_restrictions_active = FALSE
@@ -51,11 +52,21 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/custom_colors = TOGGLES_DEFAULT_CUSTOM_COLORS
 	var/ooccolor = "#c43b23"
 	var/aooccolor = "#ce254f"
+	var/ooc_nickname = ""
+	var/ooc_icon = OOC_PROFILE_DEFAULT_ICON
+	var/ooc_effect = "none"
 	var/enable_tips = TRUE
 	var/tip_delay = 500 //tip delay in milliseconds
 
+	//Отображение человека во вкладке Who
+	var/show_in_who = TRUE
+
 	//Antag preferences
-	var/list/be_special = list()		//Special role selection. ROLE_INTEQ being missing means they will never be antag!
+	var/list/be_special = list(ROLE_SWARMER = ANTAG_PRIORITY_HIGH, ROLE_GLITCH = ANTAG_PRIORITY_HIGH)
+	// Этапы (ANTAG_STAGE_*), на которых роль из be_special выключена отдельно:
+	// ключ - роль, значение - список этапов. Пустой список у роли и отсутствие
+	// ключа означают одно и то же: роль включена на всех своих этапах.
+	var/list/be_special_stage_disabled = list()
 	var/tmp/old_be_special = 0			//Bitflag version of be_special, used to update old savefiles and nothing more
 										//If it's 0, that's good, if it's anything but 0, the owner of this prefs file's antag choices were,
 										//autocorrected this round, not that you'd need to check that.
@@ -77,6 +88,25 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	///Whether non-mob messages will be displayed, such as machine vendor announcements. Requires chat_on_map to have effect. Boolean.
 	var/see_chat_non_mob = TRUE
 	var/runechat_anim = RUNECHAT_ANIM_RISE
+	/// Реплика над головой передаёт эффект речи движением и оттенком
+	var/runechat_speech_fx = TRUE
+	var/runechat_lifespan_percent = 100
+	var/runechat_text_size = RUNECHAT_SIZE_NORMAL
+	var/runechat_font = RUNECHAT_FONT_DEFAULT
+	var/runechat_backdrop = RUNECHAT_BACKDROP_NONE
+	var/runechat_outline = 1
+	var/runechat_outline_color = RUNECHAT_OUTLINE_BLACK
+	var/runechat_opacity = RUNECHAT_OPACITY_MAX
+	var/runechat_color_mode = RUNECHAT_COLOR_NAME
+	var/runechat_custom_color = "#ffffff"
+	var/runechat_width = RUNECHAT_WIDTH_NORMAL
+	var/runechat_exit = RUNECHAT_EXIT_FADE
+	var/runechat_stack_limit = RUNECHAT_STACK_UNLIMITED
+	var/runechat_show_whisper = TRUE
+	var/runechat_show_self = TRUE
+	/// Значки языка и рации перед репликой
+	var/runechat_show_icons = TRUE
+	COOLDOWN_DECLARE(runechat_preview_cooldown)
 	/// Custom Keybindings
 	var/list/key_bindings = list()
 	/// List with a key string associated to a list of keybindings. Unlike key_bindings, this one operates on raw key, allowing for binding a key that triggers regardless of if a modifier is depressed as long as the raw key is sent.
@@ -100,9 +130,10 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/adminhelp_windowflash = TRUE
 	var/windownoise = TRUE
 	var/examine_headshots = TRUE
+	var/syndimatic_notifications = TRUE
 	var/mood_vignette = TRUE
 	var/toggles = TOGGLES_DEFAULT
-	var/sound_toggles = SOUND_BUTTONS
+	var/sound_toggles = (SOUND_BUTTONS|SOUND_TTS)
 	/// A separate variable for deadmin toggles, only deals with those.
 	var/deadmin = DEADMIN_AUTODMENTOR
 	var/mentor_toggles = SOUND_MENTORHELP
@@ -136,6 +167,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/hardsuit_tail_style = null // Пока не используется. Вскоре нужно будет бахнуть новых спрайтов.
 	var/custom_blood_color = FALSE
 	var/blood_color = BLOOD_COLOR_UNIVERSAL
+	var/blood_type = BLOOD_TYPE_RANDOM
 
 	var/uses_glasses_colour = 0
 	var/surgical_disable_radial = FALSE 		// BLUEMOON ADD
@@ -194,19 +226,24 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/facial_hair_color = "000000"		//Facial hair color
 	var/grad_style						//Hair gradient style
 	var/grad_color = "FFFFFF"			//Hair gradient color
+	var/list/hair_paint
+	var/list/facial_hair_paint
 	var/skin_tone = "caucasian1"		//Skin color
 	var/use_custom_skin_tone = FALSE
 	var/left_eye_color = "000000"		//Eye color
 	var/right_eye_color = "000000"
 	var/eye_type = DEFAULT_EYES_TYPE	//Eye type
 	var/split_eye_colors = FALSE
+	var/blink_enabled = FALSE		// Whether automatic blinking is enabled
+	var/blink_style = BLINK_STYLE_NORMAL	// Blinking animation style
+	var/blink_speed = BLINK_SPEED_NORMAL	// Blinking speed as a percentage of the base
+	var/eyelid_color = ""			// Eyelid color without "#"; empty means skin color
 	var/datum/species/pref_species = new /datum/species/human()	//Mutant race
 	var/list/features = list(
 "mcolor" = "FFFFFF",
 "mcolor2" = "FFFFFF",
 "mcolor3" = "FFFFFF",
 "tail_lizard" = "Smooth",
-"tail_human" = "None",
 "snout" = "Round",
 "horns" = "None",
 "horns_color" = "85615a",
@@ -243,6 +280,9 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 "cock_length" = COCK_SIZE_DEF,
 "cock_diameter_ratio" = COCK_DIAMETER_RATIO_DEF,
 "cock_dynamic_size" = FALSE,
+"cock_sprite_size" = COCK_SPRITE_SIZE_AUTO,
+"cock_flaccid_sprite_size" = COCK_SPRITE_SIZE_AUTO,
+"cock_erect_sprite_size" = COCK_SPRITE_SIZE_AUTO,
 "cock_flaccid_length" = COCK_SIZE_DEF,
 "cock_flaccid_width" = COCK_SIZE_DEF * COCK_DIAMETER_RATIO_DEF,
 "cock_erect_length" = COCK_SIZE_DEF,
@@ -307,6 +347,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 "flavor_text" = "",
 "naked_flavor_text" = "", //SPLURT edit
 "silicon_flavor_text" = "",
+"auto_borg_headshot" = TRUE,
 "custom_species_lore" = "",
 "custom_deathgasp" = "застывает и падает без сил, глаза мертвы и безжизненны...", // BLUEMOON ADD - пользовательский эмоут смерти
 "custom_deathsound" = "По умолчанию", // BLUEMOON ADD - пользовательский эмоут смерти
@@ -314,7 +355,12 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 "ass_photo" = "",
 "meat_type" = "Mammalian",
 "body_model" = MALE,
+"vox_body_model" = "BlueMoon", // Bluemoon ADD
+"vox_body_color" = VOX_BODY_COLOR_DEFAULT, // Bluemoon ADD
+"vox_limb_color" = VOX_LIMB_COLOR_DEFAULT, // Bluemoon ADD
+"vox_tail_color" = VOX_TAIL_COLOR_DEFAULT, // Bluemoon ADD
 "body_size" = RESIZE_DEFAULT_SIZE,
+"character_height" = CHARACTER_HEIGHT_AVERAGE,
 "fuzzy" = FALSE,
 "color_scheme" = OLD_CHARACTER_COLORING,
 "neckfire" = FALSE,
@@ -375,6 +421,9 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/clientfps = 120
 
 	// Sound volume preferences
+	var/sound_reverb = TRUE
+	var/sound_volume_master = 100
+	var/sound_volume_buttons = 100
 	var/sound_volume_midi = 100
 	var/sound_volume_ambience = 27
 	var/sound_volume_ship_ambience = 35
@@ -392,11 +441,16 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/sound_volume_fax = 100
 
 	var/parallax = PARALLAX_INSANE
+	/// Показывать анимацию моргания век.
+	var/blink_display = TRUE
 
 	var/fullscreen = TRUE
 
 	var/ambientocclusion = TRUE
+	var/ash_storm_particles = TRUE
 	var/lighting_blur = LIGHTING_BLUR_DEFAULT
+	var/visibility_fade = VISIBILITY_FADE_DEFAULT
+	var/visibility_transition = VISIBILITY_TRANSITION_DEFAULT
 	var/multiz_performance = MULTIZ_PERFORMANCE_DISABLE
 	var/multiz_parallax = TRUE
 	var/lighting_brightness = LIGHTING_BRIGHTNESS_DEFAULT
@@ -441,6 +495,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/list/belly_prefs = list()
 	var/vore_taste = ""
 	var/vore_smell = ""
+	var/eating_privacy_global = FALSE
 	var/toggleeatingnoise = TRUE
 	var/toggledigestionnoise = TRUE
 	var/hound_sleeper = TRUE
@@ -508,8 +563,8 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/list/scars_list = list("1" = "", "2" = "", "3" = "", "4" = "", "5" = "")
 	/// Which of the 5 persistent scar slots we randomly roll to load for this round, if enabled. Actually rolled in [/datum/preferences/proc/load_character(slot)]
 	var/scars_index = 1
-	/// JSON-safe state for the persistent NIF organ and its installed programs.
-	var/list/nif_persistent_data = list()
+	// Сохранённая модель NIF и список установленных программ в JSON.
+	var/nif_persistent_data
 
 	var/hide_ckey = FALSE //pref for hiding if your ckey shows round-end or not
 
@@ -602,6 +657,15 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 	var/health_analyzer_chat = FALSE
 	var/list/custom_emote_groups = list()
 	var/list/custom_emote_chat_order = list()
+	var/amplify_department_radio = FALSE
+	// Ноль означает максимальный лимит фотографий для текущего уровня подписки.
+	var/syndimatic_photo_limit = 0
+	var/syndimatic_follow_notifications = TRUE
+	var/list/custom_emote_chat_panel = list()
+	var/custom_emote_sync = FALSE
+	var/alt_click_turf_mode = ALT_CLICK_TURF_ALWAYS
+	var/character_setup_appearance_split_view = TRUE
+	var/list/rig_hardlight_layers = list()
 
 /datum/preferences/proc/get_vending_layout(machine_type)
 	return vending_layouts["[machine_type]"] || "grid"
@@ -686,6 +750,7 @@ GLOBAL_LIST_EMPTY(preferences_datums)
 			continue
 		GLOB.preferences_datums -= registered_ckey
 		break
+	slots_joined_as = null
 	// Датум вида принадлежит только префам (все присвоения pref_species - new, мобу уходит
 	// тип, а не экземпляр), ссылок со стороны нет - хватает отпустить, рефкаунт освободит.
 	pref_species = null
@@ -945,7 +1010,6 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	// Кибернетические импланты из обновления: одна и та же группа занимает одни и те же слоты.
 	list("id" = "lynx_paws", "label" = "Лапы рыси", "desc" = "Звукопоглощающие подушечки и искусственные нервы в обеих стопах. Шаги становятся беззвучными.", "cost" = 1, "path" = /obj/item/organ/cyberimp/leg/lynx_paws, "organ" = TRUE, "group" = "leg_augments"),
 	list("id" = "reinforced_tendons", "label" = "Усиленные сухожилия", "desc" = "Синтетические сухожилия обеих ног с микросерво: позволяют совершить второй прыжок в воздухе.", "cost" = 1, "path" = /obj/item/organ/cyberimp/leg/tendons, "organ" = TRUE, "group" = "leg_augments"),
-	list("id" = "fortified_ankles", "label" = "Усиленные лодыжки", "desc" = "Гидравлические поршни в лодыжках: рывок вперёд по направлению взгляда.", "cost" = 1, "path" = /obj/item/organ/cyberimp/leg/ankles, "organ" = TRUE, "group" = "leg_augments"),
 	list("id" = "corp_blood_pump", "label" = "Корпоративная кровяная помпа", "desc" = "Насос перекачивает кровь и ускоряет заживление, а при активации мгновенно восстанавливает синтетическую плоть.", "cost" = 4, "path" = /obj/item/organ/cyberimp/chest/blood_pump/sec_level, "organ" = TRUE),
 	list("id" = "razor_claws", "label" = "Выдвижные когти", "desc" = "Пара выдвижных когтей из лёгкого сплава: при выборе в редакторе имплант получают обе руки.", "cost" = 3, "path" = /obj/item/organ/cyberimp/arm/razor_claws, "offhand_path" = /obj/item/organ/cyberimp/arm/razor_claws/left, "organ" = TRUE, "group" = "arm_augments"),
 	list("id" = "subdermal_armor", "label" = "Подкожная броня", "desc" = "Композитные пластины под кожей: снижают урон от ближнего боя, пуль и лазеров.", "cost" = 6, "path" = /obj/item/organ/cyberimp/chest/subdermal_armor, "organ" = TRUE),
@@ -1321,10 +1385,15 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 			.++
 
 /datum/preferences/proc/get_sound_volume(sound_id)
-	var/varname = "sound_volume_[sound_id]"
-	. = vars[varname]
-	if(isnull(.))
-		return 100
+	var/master = vars["sound_volume_master"]
+	if(!isnum(master))
+		master = 100
+	if(sound_id == "master")
+		return clamp(master, 0, 100)
+	var/volume = 100
+	if(sound_id && (sound_id in GLOB.sound_category_toggles) && !isnull(vars["sound_volume_[sound_id]"]))
+		volume = vars["sound_volume_[sound_id]"]
+	. = volume * clamp(master, 0, 100) / 100
 
 // Административная выдача пересоздаёт квирки со всеми стартовыми эффектами и вещами.
 /datum/preferences/proc/apply_spawn_quirks(mob/living/character, obj/item/new_heirloom)
@@ -1418,6 +1487,7 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	character.socks_color = socks_color
 	character.taste_desc = vore_taste
 	character.smell_desc = vore_smell
+	character.eating_privacy_global = eating_privacy_global
 
 	var/datum/species/chosen_species
 	if(!roundstart_checks || (pref_species.id in GLOB.roundstart_races))
@@ -1428,11 +1498,31 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 		save_character()
 
 	character.dna.features = features.Copy()
+	var/can_draw = hair_paint_allowed(parent)
+	character.dna.features["mam_body_markings"] = appearance_paint_copy_markings(features["mam_body_markings"], include_paint = can_draw)
+	if(!can_draw)
+		character.dna.features -= "appearance_paint"
 	// Смена вида не должна увидеть временно пустой выбор и пересоздать повреждённую анатомию.
 	character.dna.features["innate_features"] = valid_innate_features()
 
 	character.set_species(chosen_species, icon_update = FALSE, pref_load = TRUE)
+	if(character.dna.species.can_choose_blood_type() && (blood_type in GLOB.regular_bloods))
+		character.dna.set_blood_type(blood_type)
+	if(can_draw)
+		if(hair_paint)
+			character.dna.features["hair_paint"] = hair_paint
+		if(facial_hair_paint)
+			character.dna.features["facial_hair_paint"] = facial_hair_paint
 	character.dna.species.eye_type = eye_type
+	// Настройки моргания живут на самом органе глаз: set_species выше пересоздаёт органы.
+	var/obj/item/organ/eyes/blinking_eyes = character.getorganslot(ORGAN_SLOT_EYES)
+	if(blinking_eyes)
+		if(!pref_species?.can_blink_style(blink_style))
+			blink_style = pref_species?.default_blink_style || BLINK_STYLE_NORMAL
+		blinking_eyes.blink_enabled = blink_enabled
+		blinking_eyes.blink_style = blink_style
+		blinking_eyes.blink_speed = blink_speed
+		blinking_eyes.eyelid_color = eyelid_color
 	if(chosen_limb_id && (chosen_limb_id in character.dna.species.allowed_limb_ids))
 		character.dna.species.mutant_bodyparts["limbs_id"] = chosen_limb_id
 	character.dna.real_name = character.real_name
@@ -1480,6 +1570,7 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	character.give_genitals(TRUE) //character.update_genitals() is already called on genital.update_appearance()
 
 	character.update_size(get_size(character), old_size)
+	character.update_sprite_height()
 
 	//speech stuff
 	if(custom_tongue != "default")
@@ -1521,7 +1612,7 @@ GLOBAL_LIST_INIT(body_mod_implants, list(
 	var/list/appearance_features = features.Copy()
 	appearance_features["body_size"] = RESIZE_DEFAULT_SIZE
 	features = appearance_features
-	copy_to(character, icon_updates, roundstart_checks = FALSE)
+	copy_to(character, icon_updates, roundstart_checks = FALSE, initial_spawn = TRUE)
 	features = original_features
 
 	character.mob_weight = MOB_WEIGHT_NORMAL

@@ -62,7 +62,7 @@
 		if("admin_log")
 			var/dat = "<B>Admin Log<HR></B>"
 			for(var/l in GLOB.admin_log_entries)
-				dat += "<li>[l]</li>"
+				dat += "<li>[format_admin_message_text(l)]</li>"
 			if(!GLOB.admin_log_entries.len)
 				dat += "No-one has done anything this round!"
 			var/datum/browser/popup = new(holder, "admin_log", "Admin Log")
@@ -73,14 +73,14 @@
 			if(GLOB.admin_datums)
 				for(var/ckey in GLOB.admin_datums)
 					var/datum/admins/D = GLOB.admin_datums[ckey]
-					dat += "[ckey] - [D.rank.name]<br>"
+					dat += "[ckey] - [html_encode(D.rank.name)]<br>"
 				var/datum/browser/popup = new(holder, "showadmins", "Current Admins", 600, 500)
 				popup.set_content(dat)
 				popup.open(FALSE)
 		if("mentor_log")
 			var/dat = "<B>Mentor Log<HR></B>"
 			for(var/l in GLOB.mentorlog)
-				dat += "<li>[l]</li>"
+				dat += "<li>[format_admin_message_text(l)]</li>"
 
 			if(!GLOB.mentorlog.len)
 				dat += "No mentors have done anything this round!"
@@ -421,7 +421,7 @@
 			SSblackbox.record_feedback("nested tally", "admin_secrets_fun_used", 1, list("InteQ Displays on Station"))
 			message_admins("[key_name_admin(holder)] toggled InteQ Displays")
 			priority_announce("InteQ открыто объявляет притязание на данную Космическую Станцию.", null, 'sound/announcer/classic/_admin_war_pizdec.ogg')
-			var/obj/machinery/computer/communications/C = locate() in GLOB.machines
+			var/obj/machinery/computer/communications/C = locate() in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/computer/communications)
 			if(C)
 				C.post_status("alert", "inteq")
 			for(var/mob/living/silicon/silicon as anything in GLOB.silicon_mobs)
@@ -439,7 +439,7 @@
 			SSblackbox.record_feedback("nested tally", "admin_secrets_fun_used", 1, list("Syndicate Displays on Station"))
 			message_admins("[key_name_admin(holder)] toggled Syndicate Displays")
 			priority_announce("Синдикат берёт Космическую Станцию в свою ответственность.", null, 'sound/machines/AISyndiHack.ogg')
-			var/obj/machinery/computer/communications/C = locate() in GLOB.machines
+			var/obj/machinery/computer/communications/C = locate() in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/computer/communications)
 			if(C)
 				C.post_status("alert", "synd")
 			for(var/mob/living/silicon/silicon as anything in GLOB.silicon_mobs)
@@ -488,14 +488,14 @@
 				return
 			SSblackbox.record_feedback("nested tally", "admin_secrets_fun_used", 1, list("Break All Lights"))
 			message_admins("[key_name_admin(holder)] broke all lights")
-			for(var/obj/machinery/light/L in GLOB.machines)
+			for(var/obj/machinery/light/L as anything in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/light))
 				INVOKE_ASYNC(L, TYPE_PROC_REF(/obj/machinery/light, break_light_tube))
 		if("whiteout")
 			if(!is_funmin)
 				return
 			SSblackbox.record_feedback("nested tally", "admin_secrets_fun_used", 1, list("Fix All Lights"))
 			message_admins("[key_name_admin(holder)] fixed all lights")
-			for(var/obj/machinery/light/L in GLOB.machines)
+			for(var/obj/machinery/light/L as anything in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/light))
 				INVOKE_ASYNC(L, TYPE_PROC_REF(/obj/machinery/light, fix))
 		if("customportal")
 			if(!is_funmin)
@@ -673,11 +673,16 @@
 				SEND_SOUND(H, sound(SSstation.announcer.event_sounds[ANNOUNCER_ANIMES]))
 
 				if(H.dna.species.id == "human")
-					if(H.dna.features["tail_human"] == "None" || H.dna.features["ears"] == "None")
+					if(!H.getorgan(/obj/item/organ/ears/cat))
 						var/obj/item/organ/ears/cat/ears = new
+						ears.Insert(H, drop_if_replaced = FALSE)
+					if(!H.getorgan(/obj/item/organ/tail/cat))
 						var/obj/item/organ/tail/cat/tail = new
-						ears.Insert(H, drop_if_replaced=FALSE)
-						tail.Insert(H, drop_if_replaced=FALSE)
+						tail.Insert(H, drop_if_replaced = FALSE)
+					H.dna.features["mam_ears"] = "Cat"
+					H.dna.features["mam_tail"] = "Cat"
+					H.update_mutant_bodyparts()
+
 					var/list/honorifics = list("[MALE]" = list("kun"), "[FEMALE]" = list("chan","tan"), "[NEUTER]" = list("san"), "[PLURAL]" = list("san")) //John Robust -> Robust-kun
 					var/list/names = splittext(H.real_name," ")
 					var/forename = names.len > 1 ? names[2] : names[1]

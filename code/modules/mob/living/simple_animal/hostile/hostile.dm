@@ -4,6 +4,7 @@
 	obj_damage = 40
 	environment_smash = ENVIRONMENT_SMASH_STRUCTURES //Bitflags. Set to ENVIRONMENT_SMASH_STRUCTURES to break closets,tables,racks, etc; ENVIRONMENT_SMASH_WALLS for walls; ENVIRONMENT_SMASH_RWALLS for rwalls
 	var/atom/target
+	var/datum/weakref/virtual_domain_server
 	var/ranged = FALSE
 	var/rapid = 0 //How many shots per volley.
 	var/rapid_fire_delay = 2 //Time between rapid fire shots
@@ -111,7 +112,17 @@
 
 	if(!targets_from)
 		targets_from = src
-	wanted_objects = typecacheof(wanted_objects)
+	// typecacheof обходит всё дерево типов - кэшируем по типу моба, иначе
+	// каждая волна зомби платила полный проход на каждого моба. Copy() обязателен:
+	// некоторые сабтипы (bees) мутируют wanted_objects через -= / |=, а общий
+	// кэшированный ассоциативный массив протёк бы между экземплярами.
+	var/static/list/wanted_objects_cache = list()
+	var/list/cached_wanted_objects = wanted_objects_cache[type]
+	if(!cached_wanted_objects) {
+		cached_wanted_objects = typecacheof(wanted_objects)
+		wanted_objects_cache[type] = cached_wanted_objects
+	}
+	wanted_objects = cached_wanted_objects.Copy()
 
 	var/chosen_profile = select_ai_profile()
 	//Явно выключенные типы (AI_OFF на типе) - игровые оболочки и постоянные
@@ -372,12 +383,11 @@
 		//считать ли стекло и решётку укрытием (см. threat_model.dm). Пишем и для
 		//дружественного огня: знать тип снаряда полезно независимо от обиды.
 		ai_controller?.note_incoming_projectile(P.firer, P)
-		if(get_dist(src, P.firer) <= aggro_vision_range)
-			//A stray allied projectile must not turn an entire squad against itself.
-			//Direct melee attacks still use RetaliateAgainst() and preserve grudges.
-			var/friendly_fire = isliving(P.firer) && faction_check_mob(P.firer) && !attack_same && (!foes || !foes[P.firer])
-			if(!friendly_fire)
-				RetaliateAgainst(P.firer)
+		//A stray allied projectile must not turn an entire squad against itself.
+		//Direct melee attacks still use RetaliateAgainst() and preserve grudges.
+		var/friendly_fire = isliving(P.firer) && faction_check_mob(P.firer) && !attack_same && (!foes || !foes[P.firer])
+		if(!friendly_fire)
+			RetaliateAgainst(P.firer)
 	return ..()
 
 /// Focus aggro on whoever just hurt us, even if we already had another target.
@@ -451,11 +461,24 @@
 			if(can_see(targets_from, hostile_machine, vision_range) && CanAttack(hostile_machine))
 				. += hostile_machine
 
+/mob/living/simple_animal/hostile/proc/turf_allowed_by_virtual_domain(turf/candidate)
+	if(!virtual_domain_server)
+		return TRUE
+	var/obj/machinery/quantum_server/domain_server = virtual_domain_server.resolve()
+	if(QDELETED(domain_server))
+		return FALSE
+	return domain_server.is_turf_in_domain(candidate)
+
 // Please do not add one-off mob AIs here, but override this function for your mob
 /mob/living/simple_animal/hostile/CanAttack(atom/the_target)//Can we actually attack a possible target?
+	// пацифицированная фауна не атакует никого и ни при каких условиях
+	if(HAS_TRAIT(src, TRAIT_PACIFISM))
+		return FALSE
 	if(isturf(the_target) || !the_target) // bail out on invalids
 		return FALSE
 	if(!src.loc || QDELETED(src)) // we're being destroyed or already removed from world
+		return FALSE
+	if(!turf_allowed_by_virtual_domain(get_turf(the_target)))
 		return FALSE
 	if(!can_damage_objects && isobj(the_target))
 		return FALSE
@@ -463,6 +486,8 @@
 	if(ismob(the_target)) //Target is in godmode, ignore it.
 		var/mob/M = the_target
 		if(M.status_flags & GODMODE)
+			return FALSE
+		if(HAS_TRAIT(M, TRAIT_NPC_FRIENDLY))
 			return FALSE
 
 	if(see_invisible < the_target.invisibility)//Target's invisible to us, forget it
@@ -594,6 +619,8 @@ GLOBAL_VAR_INIT(ai_move_delay_scale, 1)
 		return FALSE
 	//цель успела разорвать линию - залп отменяется, в этом весь смысл окна
 	if(!ranged_ignores_vision && !can_see(src, fire_target, AI_RANGED_MAX_FIRE_RANGE))
+		return FALSE
+	if(!turf_allowed_by_virtual_domain(get_turf(fire_target)))
 		return FALSE
 	GiveTarget(fire_target)
 	INVOKE_ASYNC(src, TYPE_PROC_REF(/mob/living/simple_animal/hostile, OpenFire), fire_target)
@@ -736,7 +763,7 @@ GLOBAL_VAR_INIT(ai_move_delay_scale, 1)
 ///classify it. When one pixel step enters a diagonal turf, movable.Move() visits
 ///the vertical cardinal turf first and the horizontal turf second; inspecting both
 ///fixes the corner-wall and diagonal-friendly gaps left by getline()/can_see().
-/mob/living/simple_animal/hostile/proc/ranged_fire_lane_state(atom/A, atom/origin, check_obstacles, protect_allies)
+/mob/living/simple_animal/hostile/proc/ranged_fire_lane_state(atom/A, atom/origin, check_obstacles, protect_allies, check_end_turf = FALSE)
 	var/turf/start_turf = get_turf(origin)
 	var/turf/target_turf = get_turf(A)
 	if(!start_turf || !target_turf || start_turf.z != target_turf.z)
@@ -806,6 +833,13 @@ GLOBAL_VAR_INIT(ai_move_delay_scale, 1)
 			return AI_FIRE_LANE_BLOCKED
 		if(turf_state == AI_FIRE_LANE_COVER)
 			. = AI_FIRE_LANE_COVER
+	//точка упреждения - пустая клетка: снаряд приходит и в неё, а не в цель
+	if(check_end_turf)
+		var/end_state = ranged_fire_turf_state(target_turf, A, start_turf, traversal_flags, no_hit_flags, projectile_path, check_obstacles, protect_allies)
+		if(end_state == AI_FIRE_LANE_BLOCKED)
+			return AI_FIRE_LANE_BLOCKED
+		if(end_state == AI_FIRE_LANE_COVER)
+			. = AI_FIRE_LANE_COVER
 
 ///Classify one lane turf: BLOCKED (static geometry, a protected ally, or a seated
 ///corpse is in the way), COVER (only penetrable cover the bullet gets through from
@@ -850,6 +884,8 @@ GLOBAL_VAR_INIT(ai_move_delay_scale, 1)
 		return AI_FIRE_LANE_BLOCKED
 
 /mob/living/simple_animal/hostile/proc/OpenFire(atom/A)
+	if(HAS_TRAIT(src, TRAIT_PACIFISM))
+		return FALSE
 	return fire_ranged_projectiles(A)
 
 /mob/living/simple_animal/hostile/proc/fire_ranged_projectiles(atom/A, params)
@@ -888,6 +924,9 @@ GLOBAL_VAR_INIT(ai_move_delay_scale, 1)
 	if(rapid_fire_shots_left <= 0 || QDELETED(rapid_fire_target))
 		cancel_rapid_fire_sequence()
 		return
+	if(!turf_allowed_by_virtual_domain(get_turf(rapid_fire_target)))
+		cancel_rapid_fire_sequence()
+		return
 
 	Shoot(rapid_fire_target)
 	if(QDELETED(src))
@@ -913,6 +952,8 @@ GLOBAL_VAR_INIT(ai_move_delay_scale, 1)
 /mob/living/simple_animal/hostile/proc/shoot_with_projectile(atom/targeted_atom, projectile_type, params)
 	if(QDELETED(src) || QDELETED(targeted_atom) || targeted_atom == targets_from?.loc || targeted_atom == targets_from)
 		return
+	if(!turf_allowed_by_virtual_domain(get_turf(targeted_atom)))
+		return
 	//Rapid volleys are queued with timers. Recheck every projectile because an
 	//ally can enter the lane after OpenFire() approved the first shot.
 	if(ai_controller && !client)
@@ -927,22 +968,24 @@ GLOBAL_VAR_INIT(ai_move_delay_scale, 1)
 	var/turf/startloc = get_turf(targets_from)
 	if(!client)
 		params = null
+	//Упреждение по бегущей цели; трасса к точке уже проверена, иначе это сама цель
+	var/atom/aim_atom = ai_choose_aim(targeted_atom, projectile_type)
 	if(casingtype)
 		var/obj/item/ammo_casing/casing = new casingtype(startloc)
 		playsound(src, projectilesound, 100, 1)
-		casing.fire_casing(targeted_atom, src, params, null, null, ran_zone(), 0, src)
+		ai_fire_casing(casing, targeted_atom, aim_atom, params)
 	else if(projectile_type)
 		var/obj/item/projectile/P = new projectile_type(startloc)
 		playsound(src, projectilesound, 100, 1)
 		P.starting = startloc
 		P.firer = src
 		P.fired_from = src
-		P.yo = targeted_atom.y - startloc.y
-		P.xo = targeted_atom.x - startloc.x
+		P.yo = aim_atom.y - startloc.y
+		P.xo = aim_atom.x - startloc.x
 		if(get_effective_ai_status() != AI_ON)//Don't want mindless mobs to have their movement screwed up firing in space
 			newtonian_move(get_dir(targeted_atom, targets_from))
+		P.preparePixelProjectile(aim_atom, src, params)
 		P.original = targeted_atom
-		P.preparePixelProjectile(targeted_atom, src, params)
 		P.fire()
 		return P
 

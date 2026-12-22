@@ -13,6 +13,8 @@
 #define CHANNEL_JUSTICAR_ARK 1021
 #define CHANNEL_HEARTBEAT 1020 //sound channel for heartbeats
 #define CHANNEL_AMBIENCE 1019
+/// Второй канал для кроссфейда
+#define CHANNEL_AMBIENCE_ALT 993
 #define CHANNEL_BUZZ 1018
 #define CHANNEL_BICYCLE 1017
 //CIT CHANNELS - TRY NOT TO REGRESS
@@ -22,17 +24,20 @@
 //Reactor Channel
 #define CHANNEL_REACTOR_ALERT 1013 // Is that radiation I hear? (ported from hyper)
 #define CHANNEL_JUKEBOX 1012
-#define CHANNEL_JUKEBOX_START 993
+#define CHANNEL_JUKEBOX_START 994
 // Tetris arcade music для работы лимита канала.
 #define CHANNEL_TETRIS_MUSIC 992
 #define CHANNEL_ELEVATOR 991
+// Chanal for hilbert's hotel
+#define CHANNEL_HOTEL_RAIN 988
+#define CHANNEL_HOTEL_SNOW 987
 
 //THIS SHOULD ALWAYS BE THE LOWEST ONE!
 //KEEP IT UPDATED
 
 #define CHANNEL_EVENT_MUSIC 990
 
-#define CHANNEL_HIGHEST_AVAILABLE 989 //CIT CHANGE - COMPENSATES FOR VORESOUND CHANNELS
+#define CHANNEL_HIGHEST_AVAILABLE 986 //CIT CHANGE - COMPENSATES FOR VORESOUND CHANNELS
 
 // BLUEMOON EDIT END
 
@@ -308,7 +313,9 @@ GLOBAL_LIST_INIT(deathgasp_sounds, list(
 	"Бандит 1" =			'modular_bluemoon/sound/voice/death_gasps/bandit1.ogg',
 	"Бандит 2" =			'modular_bluemoon/sound/voice/death_gasps/bandit2.ogg',
 	"Смерть в богатстве" =	'modular_bluemoon/sound/voice/death_gasps/richstalker.ogg',
-	"Зомбированный сталкер" =	'modular_bluemoon/sound/voice/death_gasps/stalkerzombie.ogg'
+	"Зомбированный сталкер" =	'modular_bluemoon/sound/voice/death_gasps/stalkerzombie.ogg',
+	"Конец игры (Casualties Unknown)" = 'modular_bluemoon/sound/voice/death_gasps/casualties_unknown.ogg',
+	"Тайлер1" = 'modular_bluemoon/sound/voice/death_gasps/tyler1.ogg'
 	))
 
 GLOBAL_LIST_INIT(otherworld_sounds, list(
@@ -769,6 +776,7 @@ GLOBAL_LIST_INIT(otherworld_sounds, list(
 		'modular_bluemoon/sound/voice/death_gasps/richstalker.ogg',
 		'modular_bluemoon/sound/voice/death_gasps/stalkerzombie.ogg',
 		'modular_bluemoon/sound/voice/death_gasps/susie.ogg',
+		'modular_bluemoon/sound/voice/death_gasps/tyler1.ogg',
 		// modular_bluemoon: voice/vox_sounds_alliance (*.ogg)
 		'modular_bluemoon/sound/voice/vox_sounds_alliance/f_anticitizenreport_spkr.ogg',
 		'modular_bluemoon/sound/voice/vox_sounds_alliance/f_anticivil1_5_spkr.ogg',
@@ -843,6 +851,8 @@ GLOBAL_LIST_EMPTY(sfx_datum_by_key)
 #define SFX_SUIT_STEP "suitstep"
 #define SFX_SWING_HIT "swing_hit"
 #define SFX_HISS "hiss"
+#define SFX_ORK_HIT "ork_hit"
+#define SFX_ORK_DEATH "ork_death"
 #define SFX_PAGE_TURN "pageturn"
 #define SFX_GUNSHOT "gunshot"
 #define SFX_RICOCHET "ricochet"
@@ -882,8 +892,8 @@ GLOBAL_LIST_EMPTY(sfx_datum_by_key)
 #define SFX_REMOTE_ACTION "remote_action"
 #define SFX_WRITING_PEN "writing_pen"
 
-/// Сколько разных пар (envdry, envwet) держит кэш эха sound_echo_for(). Пар в коде ровно
-/// две: дефолтная и та, что подставляет audiovisual_redirect. Запас - на звук с ручным
-/// ревербом; всё сверх запаса строится как раньше, и это оставляет кэш ограниченным при
-/// любом вызывающем.
+/// Сколько разных пар (envdry, envwet) держит кэш эха sound_echo_for(). Пар в коде
+/// несколько: дефолтная, redirect и opt-in reverb. Запас - на звук с ручным ревербом;
+/// всё сверх запаса строится как раньше, и это оставляет кэш ограниченным при любом
+/// вызывающем.
 #define SOUND_ECHO_CACHE_MAX 16

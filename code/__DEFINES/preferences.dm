@@ -9,6 +9,13 @@
 /// Метка частичной копии старого .sav, которую нельзя записывать.
 #define PLAYER_SAVE_LEGACY_VIEW_KEY "__legacy_view"
 
+// Ограничение и значения по умолчанию для донатерского профиля OOC.
+#define OOC_PROFILE_NICKNAME_MAX_LENGTH 32
+#define OOC_PROFILE_DEFAULT_ICON "plushie_nuke"
+
+/// Рост без изменения пропорций спрайта.
+#define CHARACTER_HEIGHT_AVERAGE "Average"
+
 //Preference toggles
 #define SOUND_ADMINHELP		        (1<<0)
 #define SOUND_MIDI				    (1<<1)
@@ -37,6 +44,8 @@
 
 // sound_toggles
 #define SOUND_BUTTONS               (1<<0)
+// Не переносить в toggles: DM хранит числа в 32-битном float, бит 24 срезает младшие флаги.
+#define SOUND_TTS					(1<<1) // синтез речи (TTS), например голос Поли
 
 // mentor_toggles
 #define SOUND_MENTORHELP			(1<<0)
@@ -88,6 +97,10 @@
 #define PIXEL_SCALING_1_2X 1.5
 #define PIXEL_SCALING_2X 2
 #define PIXEL_SCALING_3X 3
+
+#define ALT_CLICK_TURF_ALWAYS 0
+#define ALT_CLICK_TURF_ONLY 1
+#define ALT_CLICK_TURF_NEVER 2
 
 #define SCALING_METHOD_NORMAL "normal"
 #define SCALING_METHOD_DISTORT "distort"

@@ -311,6 +311,7 @@
 	prefs.features["balls_cum_rate"] = 5
 	prefs.features["balls_cum_max"] = 50
 	prefs.features["normalized_size"] = 1.1
+	prefs.features["character_height"] = "Tall"
 	prefs.innate_features = list(INNATE_NAGA_TAIL)
 	prefs.loadout_data = list("SAVE_[LOADOUT_PRESET_SLOT]" = list())
 	TEST_ASSERT(prefs.save_character(TRUE, TRUE), "не записан персонаж")
@@ -326,6 +327,7 @@
 	prefs.features["balls_cum_rate"] = CUM_RATE
 	prefs.features["balls_cum_max"] = 0
 	prefs.features["normalized_size"] = RESIZE_NORMAL
+	prefs.features["character_height"] = CHARACTER_HEIGHT_AVERAGE
 	prefs.innate_features = list()
 	TEST_ASSERT(prefs.load_preferences(TRUE), "не прочитаны настройки JSON")
 	TEST_ASSERT_EQUAL(prefs.multiz_performance, 1, "JSON потерял multiz_performance")
@@ -340,6 +342,7 @@
 	TEST_ASSERT_EQUAL(prefs.features["balls_cum_rate"], 5, "JSON потерял balls_cum_rate")
 	TEST_ASSERT_EQUAL(prefs.features["balls_cum_max"], 50, "JSON потерял balls_cum_max")
 	TEST_ASSERT_EQUAL(prefs.features["normalized_size"], 1.1, "JSON потерял normalized_size")
+	TEST_ASSERT_EQUAL(prefs.features["character_height"], "Tall", "JSON потерял выбранный рост")
 	TEST_ASSERT(INNATE_NAGA_TAIL in prefs.innate_features, "JSON потерял innate_features")
 	var/savefile/readback = prefs.open_player_save()
 	readback.cd = "/character1"
@@ -402,6 +405,133 @@
 	TEST_ASSERT_EQUAL(disclaimer, TRUE, "миграция стёрла настройку лобби")
 	TEST_ASSERT_EQUAL(consent, FALSE, "миграция стёрла дополнительную настройку Sand")
 	prefs.path = null
+
+/datum/unit_test/player_save_json/pda_album_migration
+	var/fixture_directory
+
+/datum/unit_test/player_save_json/pda_album_migration/Destroy()
+	. = ..()
+	if(fixture_directory)
+		fdel(fixture_directory)
+
+/datum/unit_test/player_save_json/pda_album_migration/proc/write_album(path, entries)
+	var/savefile/album = new(path)
+	album["photos"] << entries
+	album.Flush()
+
+/datum/unit_test/player_save_json/pda_album_migration/Run()
+	var/account_key = "ztestpda[ckey(rustg_generate_uuid_v4())]"
+	fixture_directory = "data/player_saves/z/[account_key]/"
+	test_path = "[fixture_directory]preferences.sav"
+	var/datum/player_save_json/account/account = new(test_path)
+	var/datum/player_save_document/root = account.snapshot()
+	TEST_ASSERT_NOTNULL(root, "не удалось открыть тестовые настройки")
+	root.write("version", 88)
+	TEST_ASSERT(root.commit(), "не записаны настройки версии 88")
+
+	var/album_path = personal_photo_album_path(account_key)
+	var/cloud = pda_photo_cloud_path(account_key)
+	var/list/photo_data = list("name" = "Исходное название", "pixel_size_x" = 32, "pixel_size_y" = 32)
+	var/list/entry = list(
+		"picture" = photo_data,
+		"image" = icon('icons/obj/items_and_weapons.dmi', "photo"),
+		"name" = "Подписанный снимок",
+		"desc" = "Описание снимка",
+		"scribble" = "Надпись на обороте",
+	)
+	var/list/entries = list(entry, entry.Copy(), list("picture" = photo_data))
+	write_album(album_path, entries)
+	var/source_hash = rustg_hash_file(RUSTG_HASH_SHA256, album_path)
+	var/datum/preferences/prefs = new_preferences()
+	TEST_ASSERT(prefs.load_preferences(TRUE), "ошибка одного снимка помешала загрузке настроек")
+	var/datum/player_save_document/document = prefs.open_player_document()
+	TEST_ASSERT_EQUAL(document?.read("version"), 88, "версия обновилась до завершения переноса")
+	TEST_ASSERT_EQUAL(rustg_hash_file(RUSTG_HASH_SHA256, album_path), source_hash, "перенос изменил альбом")
+	var/list/ids = pda_photo_cloud_ids(cloud)
+	TEST_ASSERT_EQUAL(length(ids), 2, "не перенесены оба одинаковых отпечатка")
+	var/edited_path = "[cloud][ids[1]].sav"
+	var/datum/picture/photo = read_pda_cloud_photo(edited_path, TRUE)
+	TEST_ASSERT_NOTNULL(photo, "снимок не читается из облака")
+	allocated += photo
+	TEST_ASSERT(isicon(photo.picture_image), "при переносе потерялось изображение")
+	TEST_ASSERT_EQUAL(photo.picture_name, "Подписанный снимок", "потеряно название отпечатка")
+	TEST_ASSERT_EQUAL(photo.picture_desc, "Описание снимка", "потеряно описание отпечатка")
+	TEST_ASSERT_EQUAL(photo.caption, "Надпись на обороте", "потеряна надпись на обороте")
+	TEST_ASSERT(read_pda_cloud_photo(edited_path)?["thumbnail"], "при переносе не создана миниатюра")
+	photo.caption = "Изменено в облаке"
+	TEST_ASSERT(save_pda_cloud_photo(edited_path, photo, null), "не сохранено изменение в облаке")
+
+	entries[3] = list("picture" = photo_data, "url" = "https://example.invalid/photo.png")
+	write_album("[album_path].bak", entries)
+	write_album(album_path, "повреждённый архив")
+	TEST_ASSERT(prefs.load_preferences(TRUE), "перенос из резервного архива сорвал загрузку")
+	document = prefs.open_player_document()
+	TEST_ASSERT_EQUAL(document?.read("version"), current_save_version(), "после переноса версия не обновилась")
+	var/list/retried_ids = pda_photo_cloud_ids(cloud)
+	TEST_ASSERT_EQUAL(length(retried_ids), 3, "повторный перенос создал дубликаты или пропустил снимок по ссылке")
+	var/datum/picture/edited = read_pda_cloud_photo(edited_path, TRUE)
+	TEST_ASSERT_NOTNULL(edited, "повторный перенос потерял изменённый снимок")
+	allocated += edited
+	TEST_ASSERT_EQUAL(edited.caption, "Изменено в облаке", "повторный перенос перезаписал изменения в облаке")
+	var/list/new_ids = retried_ids - ids
+	var/url_path = "[cloud][new_ids[1]].sav"
+	var/datum/picture/url_photo = read_pda_cloud_photo(url_path, TRUE)
+	TEST_ASSERT_NOTNULL(url_photo, "снимок по ссылке не читается")
+	allocated += url_photo
+	TEST_ASSERT_EQUAL(url_photo.picture_url, "https://example.invalid/photo.png", "потеряна ссылка")
+	TEST_ASSERT(delete_pda_cloud_photo(url_path), "не удалён снимок из облака")
+	TEST_ASSERT(prefs.load_preferences(TRUE), "не читаются настройки после переноса")
+	TEST_ASSERT_EQUAL(length(pda_photo_cloud_ids(cloud)), 2, "удалённый снимок вернулся после завершения переноса")
+	var/cloud_backup_hash = rustg_hash_file(RUSTG_HASH_SHA256, "[edited_path].bak")
+	fdel(edited_path)
+	write_album(edited_path, "повреждённый снимок")
+	TEST_ASSERT(save_pda_cloud_photo(edited_path, edited, null), "не удалось записать снимок после восстановления")
+	TEST_ASSERT_EQUAL(rustg_hash_file(RUSTG_HASH_SHA256, "[edited_path].bak"), cloud_backup_hash, "исправная копия снимка перезаписана повреждённой")
+	var/album_backup_hash = rustg_hash_file(RUSTG_HASH_SHA256, "[album_path].bak")
+	var/obj/item/storage/photo_album/personal/album = allocate(/obj/item/storage/photo_album/personal, run_loc_floor_bottom_left)
+	album.load_for_account(account_key)
+	TEST_ASSERT_EQUAL(length(album.contents), 3, "альбом не восстановлен из резервной копии")
+	album.queue_save()
+	TEST_ASSERT(album.save_contents(), "не удалось сохранить восстановленный альбом")
+	TEST_ASSERT_EQUAL(rustg_hash_file(RUSTG_HASH_SHA256, "[album_path].bak"), album_backup_hash, "исправная копия альбома перезаписана повреждённой")
+
+/datum/unit_test/player_save_json/pda_legacy_album_migration
+	var/fixture_directory
+	var/log_directory
+
+/datum/unit_test/player_save_json/pda_legacy_album_migration/Destroy()
+	. = ..()
+	if(fixture_directory)
+		fdel(fixture_directory)
+	if(log_directory)
+		fdel(log_directory)
+
+/datum/unit_test/player_save_json/pda_legacy_album_migration/Run()
+	var/account_key = "ztestpda[ckey(rustg_generate_uuid_v4())]"
+	fixture_directory = "data/player_saves/z/[account_key]/"
+	test_path = "[fixture_directory]preferences.sav"
+	log_directory = "data/picture_logs/[account_key]/"
+	var/id = "O_[account_key]_1"
+	var/image_path = "[log_directory]1.png"
+	TEST_ASSERT(fcopy(icon('icons/obj/items_and_weapons.dmi', "photo"), image_path), "не записано изображение для старого альбома")
+	var/list/metadata = list()
+	metadata[id] = json_encode(list("id" = id, "logpath" = image_path, "name" = "Старый снимок", "pixel_size_x" = 32, "pixel_size_y" = 32))
+	TEST_ASSERT(text2file(json_encode(metadata), "[log_directory]metadata.json"), "не записаны метаданные старого альбома")
+	var/list/albums = list()
+	albums["personal_[uppertext(account_key)]"] = list(id)
+	albums["personal_[account_key]"] = list(id)
+	albums["Captain"] = list("чужая фотография")
+	var/list/ids = personal_photo_album_legacy_ids(account_key, albums)
+	TEST_ASSERT_EQUAL(length(ids), 1, "старый список потерял снимок, задвоил его или включил общий альбом")
+	var/cloud = pda_photo_cloud_path(account_key)
+	TEST_ASSERT(import_pda_legacy_album(cloud, ids), "не перенесён снимок из старого журнала")
+	var/list/cloud_ids = pda_photo_cloud_ids(cloud)
+	TEST_ASSERT_EQUAL(length(cloud_ids), 1, "в облаке отсутствует снимок из старого журнала")
+	var/datum/picture/photo = read_pda_cloud_photo("[cloud][cloud_ids[1]].sav", TRUE)
+	TEST_ASSERT_NOTNULL(photo, "снимок из старого журнала не открывается")
+	allocated += photo
+	TEST_ASSERT_EQUAL(photo.picture_name, "Старый снимок", "потеряны метаданные снимка")
+	TEST_ASSERT(isicon(photo.picture_image), "потеряно изображение снимка")
 
 /datum/unit_test/player_save_json/partial_write_preserves_hidden_slots/Run()
 	var/savefile/source = prepare()
@@ -606,6 +736,7 @@
 	allocated += prefs
 	prefs.path = test_path
 	prefs.real_name = "Public Character"
+	prefs.features["character_height"] = "Short"
 	prefs.modified_limbs = list(BODY_ZONE_L_ARM = list(LOADOUT_LIMB_PROSTHETIC, "prosthetic"))
 	prefs.features["ooc_notes"] = "PRIVATE_OOC"
 	prefs.features["headshot_links"] = list("https://private.invalid/image")
@@ -632,9 +763,12 @@
 	prefs.tcg_cards["protected card"] = 5 // ещё не записанная награда тоже должна сохраниться
 	var/list/document = json_decode(exported)
 	var/list/fields = document["fields"]
+	TEST_ASSERT_EQUAL(fields["character_height"], "Short", "Рост не попал в экспорт")
 	fields["real_name"] = "Imported Character"
+	fields["character_height"] = "Taller"
 	TEST_ASSERT(prefs.import_character_json(json_encode(document)), "импорт не выполнен: [prefs.player_transfer_error]")
 	TEST_ASSERT_EQUAL(prefs.real_name, "Imported Character", "имя не перенесено")
+	TEST_ASSERT_EQUAL(prefs.features["character_height"], "Taller", "Рост не перенесён при импорте")
 	TEST_ASSERT_EQUAL(prefs.modified_limbs[BODY_ZONE_L_ARM][1], LOADOUT_LIMB_PROSTHETIC, "не перенесён протез")
 	TEST_ASSERT_EQUAL(prefs.tcg_cards["protected card"], 5, "импорт изменил коллекцию")
 	TEST_ASSERT_EQUAL(prefs.metadollar_minute_pool, 123, "импорт изменил выплату")
@@ -677,6 +811,19 @@
 	TEST_ASSERT(prefs.import_character_json(json_encode(document)), "импорт разметки не выполнен: [prefs.player_transfer_error]")
 	TEST_ASSERT_EQUAL(prefs.medical_records, html_encode_readable("<i>x</i>"), "разметка в медзаписи не закодирована")
 	TEST_ASSERT(!findtext(prefs.summon_nickname, "<"), "прозвище обошло фильтр имён")
+
+	var/datum/character_setup/editor = allocate(/datum/character_setup, prefs)
+	var/record_text = "Тест & Проверка\n<важно>"
+	TEST_ASSERT(editor.apply_text_edit("security_records", record_text), "редактор отклонил записи СБ")
+	TEST_ASSERT_EQUAL(prefs.security_records, html_encode_readable(record_text), "редактор сохранил запись без экранирования")
+	var/list/background = editor.build_background_data()
+	TEST_ASSERT_EQUAL(background["securityRecords"], record_text, "редактор показал экранированный текст")
+
+	// В одном старом слоте могут быть записи, созданные разными редакторами.
+	prefs.medical_records = record_text
+	prefs.update_character(90, null)
+	TEST_ASSERT_EQUAL(prefs.medical_records, prefs.security_records, "миграция изменила текст или закодировала запись дважды")
+	TEST_ASSERT_EQUAL(examine_record_text(record_text), prefs.medical_records, "HUD вставляет сохранённую запись как разметку")
 
 /// Редактор хранит набор пресета SAVE_0 рядом с общими слотами, экспорт с ним импортируется обратно.
 /datum/unit_test/player_save_json/public_transfer_preset_loadout/Run()
@@ -1595,6 +1742,26 @@ GLOBAL_VAR_INIT(unit_test_legacy_probe_loaded, FALSE)
 	transaction = account.character_transaction("character1")
 	TEST_ASSERT_EQUAL(transaction.character.generation, character_generation, "неизменённый персонаж сменил поколение")
 
+/datum/unit_test/player_save_json/ghost_antag_preferences/Run()
+	var/savefile/old_preferences = prepare()
+	old_preferences["version"] << 92
+	old_preferences["be_special"] << list(ROLE_ALIEN = ANTAG_PRIORITY_HIGH)
+	TEST_ASSERT(storage.commit(old_preferences), "не создан сейв без отдельных настроек гост-ролей")
+	var/datum/preferences/prefs = new_preferences()
+	TEST_ASSERT(prefs.load_preferences(TRUE), "не прочитан старый сейв")
+	TEST_ASSERT_EQUAL(prefs.be_special[ROLE_NIGHTMARE], ANTAG_PRIORITY_HIGH, "Кошмар должен унаследовать высокий приоритет ксеноморфа")
+	TEST_ASSERT(!(ROLE_FUGITIVE in prefs.be_special), "Беглец не должен включаться без прежнего согласия")
+	TEST_ASSERT((ROLE_SWARMER in prefs.be_special) && (ROLE_GLITCH in prefs.be_special), "Доступность прежних гост-опросов без префа должна сохраниться")
+
+	prefs.set_antag_preference(ROLE_NIGHTMARE, ANTAG_PRIORITY_DISABLED)
+	prefs.set_antag_preference(ROLE_SWARMER, ANTAG_PRIORITY_DISABLED)
+	prefs.set_antag_preference(ROLE_GLITCH, ANTAG_PRIORITY_DISABLED)
+	prefs.set_antag_preference(ROLE_FUGITIVE, ANTAG_PRIORITY_HIGH)
+	TEST_ASSERT(prefs.save_preferences(TRUE, TRUE), "не сохранены настройки гост-ролей")
+	TEST_ASSERT(prefs.load_preferences(TRUE), "не прочитан сейв после настройки гост-ролей")
+	TEST_ASSERT(!(ROLE_NIGHTMARE in prefs.be_special) && !(ROLE_SWARMER in prefs.be_special) && !(ROLE_GLITCH in prefs.be_special), "явно отключённые гост-роли включились после загрузки")
+	TEST_ASSERT((ROLE_ALIEN in prefs.be_special) && (ROLE_FUGITIVE in prefs.be_special) && !(ROLE_TRAITOR in prefs.be_special), "отдельные настройки гост-ролей не должны менять исходные")
+
 /datum/unit_test/player_save_json/direct_writer_failure_preserves_cache/Run()
 	prepare()
 	var/datum/preferences/prefs = new_preferences()
@@ -1641,6 +1808,11 @@ GLOBAL_VAR_INIT(unit_test_legacy_probe_loaded, FALSE)
 	var/child_generation = child.generation
 	var/before_hash = rustg_hash_file(RUSTG_HASH_MD5, child.active_path)
 	prefs.default_slot = 1
+	for(var/invalid_slot in list(null, 0, -1, 1.5, prefs.max_save_slots + 1))
+		TEST_ASSERT(!prefs.delete_character(invalid_slot), "Некорректный номер не должен удалять существующий слот")
+	var/datum/player_save_document/after_refusals = account.snapshot()
+	TEST_ASSERT("character1" in after_refusals.tree, "Отказ сохранил первый слот")
+	TEST_ASSERT("character2" in after_refusals.tree, "Отказ сохранил второй слот")
 	TEST_ASSERT(prefs.delete_character(1), "не удалён первый слот")
 	TEST_ASSERT_EQUAL(prefs.default_slot, 2, "удаление активного слота не выбрало оставшегося персонажа")
 	TEST_ASSERT("character1" in before.tree, "удаление изменило старый снимок")
@@ -1653,6 +1825,29 @@ GLOBAL_VAR_INIT(unit_test_legacy_probe_loaded, FALSE)
 	TEST_ASSERT(prefs.delete_character(2), "не удалён последний активный слот")
 	TEST_ASSERT_EQUAL(prefs.default_slot, 1, "удаление последнего слота не выбрало слот 1")
 	TEST_ASSERT(!prefs.delete_character(2), "повторно удалён отсутствующий слот")
+
+/datum/preferences/unit_test_delete_index_failure
+	var/fail_character_names = FALSE
+
+/datum/preferences/unit_test_delete_index_failure/player_character_names()
+	if(fail_character_names)
+		return null
+	return ..()
+
+/datum/unit_test/player_save_json/delete_refreshes_after_index_failure/Run()
+	prepare()
+	var/datum/preferences/unit_test_delete_index_failure/prefs = new
+	owned_preferences = prefs
+	allocated += prefs
+	prefs.path = test_path
+	TEST_ASSERT(prefs.save_preferences(TRUE, TRUE), "не создан корень")
+	prefs.real_name = "Deleted before index failure"
+	TEST_ASSERT(prefs.save_character(TRUE, TRUE), "не создан удаляемый слот")
+	prefs.fail_character_names = TRUE
+	TEST_ASSERT(prefs.delete_character(1), "опубликованное удаление должно обновить редактор даже после ошибки индекса")
+	var/datum/player_save_document/root = prefs.open_player_document()
+	TEST_ASSERT(!("character1" in root.tree), "удаление должно остаться опубликованным")
+	TEST_ASSERT(!prefs.delete_character(0), "неверный номер по-прежнему отклоняется до удаления")
 
 /datum/unit_test/player_save_json/deleted_document_recovery/Run()
 	prepare()

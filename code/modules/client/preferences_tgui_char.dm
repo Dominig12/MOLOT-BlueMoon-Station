@@ -1,6 +1,8 @@
 // Перенос с старых работ, подробнее лс - pingva
 #define CHARACTER_SETUP_INTERFACE "CharacterSetup"
 #define CHARACTER_SETUP_HEADSHOT_MAX_LEN 400
+// Сколько раз повторять сборку превью после сбоя, прежде чем ждать нового действия игрока.
+#define CHARACTER_PREVIEW_UPDATE_RETRIES 3
 #define FEATURE_BOOL "bool"
 #define FEATURE_NUM "num"
 #define FEATURE_LIST "list"
@@ -34,8 +36,10 @@
 
 /datum/character_setup
 	var/datum/preferences/prefs
+	var/datum/hair_paint_editor/setup/hair_paint_editor
 	var/tmp/preview_dirty = TRUE
 	var/tmp/preview_update_pending = FALSE
+	var/tmp/preview_update_failures = 0
 	var/list/feature_field_cache
 	var/list/marking_options_cache
 	var/list/language_icons_cache
@@ -61,6 +65,8 @@
 	var/preview_reference = FALSE
 	var/preview_background_style = "texture"
 	var/heavy_static_ready = FALSE
+	var/datum/character_background_preview/background_preview
+	var/background_preview_version = 0
 
 /datum/character_setup/New(datum/preferences/new_prefs)
 	prefs = new_prefs
@@ -68,6 +74,8 @@
 
 /datum/character_setup/Destroy(force, ...)
 	stop_sound_preview()
+	QDEL_NULL(background_preview)
+	QDEL_NULL(hair_paint_editor)
 	SStgui.close_uis(src)
 	QDEL_LIST_ASSOC_VAL(viewer_screens)
 	prefs = null
@@ -77,10 +85,12 @@
 /datum/character_setup/proc/character_state()
 	var/static/list/keys = list(
 		"real_name", "character_slot_name", "nameless", "age", "gender", "custom_species", "custom_names", "be_random_name",
-		"hide_ckey", "custom_blood_color", "blood_color", "prefered_security_department", "preferred_ai_core_display",
-		"pda_color", "pda_style", "pda_skin", "pda_ringtone", "pda_theme", "silicon_lawset", "jumpsuit_style",
+		"hide_ckey", "custom_blood_color", "blood_color", "blood_type", "prefered_security_department", "preferred_ai_core_display",
+		"pda_color", "pda_style", "pda_skin", "pda_ringtone", "pda_theme", "silicon_lawset", "jumpsuit_style", "rig_hardlight_layers",
 		"features", "skin_tone", "use_custom_skin_tone", "eye_type", "split_eye_colors", "left_eye_color", "right_eye_color",
+		"blink_enabled", "blink_style", "blink_speed", "eyelid_color",
 		"hair_style", "hair_color", "facial_hair_style", "facial_hair_color", "grad_style", "grad_color",
+		"hair_paint", "facial_hair_paint",
 		"modified_limbs", "organ_mods", "implant_mods", "chosen_limb_id", "body_weight", "scars_list", "bgstate",
 		"custom_speech_verb", "custom_speech_verb_ru", "custom_tongue", "custom_laugh", "language",
 		"bark_id", "bark_speed", "bark_pitch", "bark_variance", "enable_personal_chat_color", "personal_chat_color",
@@ -383,19 +393,29 @@
 	LAZYREMOVE(viewer_screens, user)
 	qdel(viewer_screen)
 	if(!length(viewer_screens))
+		QDEL_NULL(background_preview)
+		QDEL_NULL(hair_paint_editor)
 		stop_sound_preview()
 
 /datum/character_setup/ui_interact(mob/user, datum/tgui/ui)
+	if(background_preview && !background_preview.is_current())
+		QDEL_NULL(background_preview)
 	var/atom/movable/screen/map_view/character_setup_screen/viewer_screen = LAZYACCESS(viewer_screens, user)
+	var/new_viewer_screen = FALSE
 	if(!viewer_screen)
 		viewer_screen = new
 		viewer_screen.generate_view("character_setup_[REF(src)]_[REF(user)]_map")
 		LAZYSET(viewer_screens, user, viewer_screen)
 		preview_dirty = TRUE
+		preview_update_failures = 0
+		new_viewer_screen = TRUE
 	ui = SStgui.try_update_ui(user, src, ui)
 	if(!ui)
 		ui = new(user, src, CHARACTER_SETUP_INTERFACE, "Создание персонажа")
 		ui.open()
+	if(new_viewer_screen)
+		// Как и в других TGUI-превью, карта регистрируется только после показа окна.
+		viewer_screen.display_to(user, ui.window)
 	// Справочники отправляем отдельно; повторное открытие использует уже готовый кэш.
 	if(!heavy_static_ready && !heavy_static_pending)
 		heavy_static_pending = TRUE
@@ -471,9 +491,20 @@
 	fields += list(ff("be_random_body", "Всегда случайное тело", FEATURE_BOOL, FEATURE_SCOPE_PREF))
 
 	fields += list(color_ff("mcolor", "Основной цвет тела", FEATURE_COLOR_MUTANT))
+	var/list/vox_color = color_ff("vox_body_color", "Цвет чешуи", FEATURE_COLOR_PLAIN) // Bluemoon ADD
+	vox_color["hint"] = "Цвет чешуи моделей BlueMoon и Paradise. Значение по умолчанию возвращает естественную окраску модели; конечности и хвост окрашиваются отдельно."
+	fields += list(vox_color)
+	var/list/vox_limb_color = color_ff("vox_limb_color", "Цвет конечностей", FEATURE_COLOR_PLAIN) // Bluemoon ADD
+	vox_limb_color["hint"] = "Цвет рук и ног модели Paradise. Значение по умолчанию возвращает оригинальную окраску конечностей."
+	fields += list(vox_limb_color)
 	fields += list(color_ff("mcolor2", "Вторичный цвет тела", FEATURE_COLOR_MUTANT))
 	fields += list(color_ff("mcolor3", "Третичный цвет тела", FEATURE_COLOR_MUTANT))
 	fields += list(ff("genitals_use_skintone", "Гениталии в цвет кожи", FEATURE_BOOL))
+
+	var/list/height_options = list()
+	for(var/preset in GLOB.character_height_presets)
+		height_options[preset] = GLOB.character_height_presets[preset]["label"]
+	fields += list(list_ff("character_height", "Рост", height_options, hint = "Меняет высоту спрайта, сохраняя его ширину."))
 
 	var/list/body_size_field = num_ff("body_size", "Размер тела, %", CONFIG_GET(number/body_size_min) * 100, CONFIG_GET(number/body_size_max) * 100)
 	body_size_field["scale"] = 100
@@ -530,6 +561,9 @@
 	fields += list(ff("has_cock", "Иметь пенис", FEATURE_BOOL))
 	fields += list(color_ff("cock_color", "Цвет пениса", FEATURE_COLOR_LIMITED))
 	fields += list(ff("cock_dynamic_size", "Динамический размер", FEATURE_BOOL))
+	fields += list(list_ff("cock_sprite_size", "Размер спрайта", GLOB.cock_sprite_sizes))
+	fields += list(list_ff("cock_flaccid_sprite_size", "Размер спрайта в спокойном состоянии", GLOB.cock_sprite_sizes))
+	fields += list(list_ff("cock_erect_sprite_size", "Размер спрайта в возбуждённом состоянии", GLOB.cock_sprite_sizes))
 	fields += list(num_ff("cock_length", "Длина пениса, см", CONFIG_GET(number/penis_min_inches_prefs), CONFIG_GET(number/penis_max_inches_prefs)))
 	var/list/cock_max_field = num_ff("cock_max_length", "Максимальная длина, см", 0, CONFIG_GET(number/penis_max_inches_prefs))
 	cock_max_field["deletable"] = TRUE
@@ -690,6 +724,22 @@
 	field["options"] = cycle
 	return field
 
+/// Доступные текущей расе стили моргания для выпадающего списка.
+/datum/character_setup/proc/blink_style_options()
+	var/list/options = list()
+	for(var/style in GLOB.blink_styles)
+		if(prefs.pref_species && !prefs.pref_species.can_blink_style(style))
+			continue
+		options += list(list("value" = style, "label" = GLOB.blink_styles[style]))
+	return options
+
+/// Варианты скорости моргания для выпадающего списка.
+/datum/character_setup/proc/blink_speed_options()
+	var/list/options = list()
+	for(var/speed in GLOB.blink_speeds)
+		options += list(list("value" = speed, "label" = GLOB.blink_speeds[speed]))
+	return options
+
 /datum/character_setup/proc/build_appearance_data(mob/user, full = TRUE)
 	var/list/data = list()
 	var/datum/species/species = prefs.pref_species
@@ -732,20 +782,30 @@
 	data["skinToneOptions"] = skin_tone_options()
 	data["skinToneCustom"] = !!CONFIG_GET(flag/allow_custom_skintones)
 	data["hasMutantColors"] = (MUTCOLORS in species.species_traits) || (MUTCOLORS_PARTSONLY in species.species_traits)
+	data["canChangeVoxBodyColor"] = can_dye_vox_body(species, prefs.features["vox_body_model"]) // Bluemoon ADD
+	data["canChangeVoxLimbColor"] = can_dye_vox_limbs(species, prefs.features["vox_body_model"]) // Bluemoon ADD
+	data["canChangeBodySize"] = data["hasMutantColors"] || species.allow_custom_body_size // Bluemoon ADD
 
 	data["hasEyes"] = !(NOEYES in species.species_traits)
 	data["hasEyecolor"] = (EYECOLOR in species.species_traits)
 	data["eyeType"] = prefs.eye_type
 	data["eyeTypes"] = GLOB.eye_types.Copy()
 	data["eyesGlow"] = emissive_part_enabled(prefs.features, "eyes")
+	data["blinkEnabled"] = !!prefs.blink_enabled
+	data["blinkStyle"] = prefs.blink_style
+	data["blinkStyles"] = blink_style_options()
+	data["blinkSpeed"] = prefs.blink_speed
+	data["blinkSpeeds"] = blink_speed_options()
+	data["eyelidColor"] = length(prefs.eyelid_color) ? "#[prefs.eyelid_color]" : (SKINTONE2HEX(prefs.skin_tone) || "#FFFFFF")
+	data["eyelidColorAuto"] = !length(prefs.eyelid_color)
 
 	data["hasHair"] = (HAIR in species.species_traits)
 	data["hairStyle"] = prefs.hair_style
-	data["facialHairStyle"] = prefs.facial_hair_style
+	data["facialHairStyle"] = facial_hair_matches_species(prefs.facial_hair_style, species.id) ? prefs.facial_hair_style : "Shaved" // Bluemoon EDIT
 	data["gradStyle"] = prefs.grad_style
 	data["hairOptions"] = list(
 		"hair" = hair_style_options(GLOB.hair_styles_list, user?.ckey),
-		"facial" = hair_style_options(GLOB.facial_hair_styles_list, user?.ckey),
+		"facial" = hair_style_options(filter_facial_hair_by_species(GLOB.facial_hair_styles_list, species.id), user?.ckey), // Bluemoon EDIT
 		"grad" = hair_style_options(GLOB.hair_gradients_list, user?.ckey),
 	)
 
@@ -753,8 +813,12 @@
 
 	data["genitals"] = build_genitals_data()
 
-	data["bodySprite"] = prefs.chosen_limb_id
-	data["bodySprites"] = species.allowed_limb_ids ? species.allowed_limb_ids.Copy() : list()
+	if(istype(species, /datum/species/mammal/vox)) // Bluemoon ADD: Change the look without changing the species or anatomy.
+		data["bodySprite"] = resolve_vox_body_model(prefs.features["vox_body_model"])
+		data["bodySprites"] = assoc_to_keys(GLOB.vox_body_models)
+	else
+		data["bodySprite"] = prefs.chosen_limb_id
+		data["bodySprites"] = species.allowed_limb_ids ? species.allowed_limb_ids.Copy() : list()
 
 	var/weight_locked = !!prefs.all_quirks.Find(/datum/quirk/bluemoon_devourer::name)
 	data["bodyWeight"] = weight_locked ? NAME_WEIGHT_NORMAL : prefs.body_weight
@@ -773,6 +837,10 @@
 
 /datum/character_setup/proc/read_feature_value(list/field)
 	var/key = field["key"]
+	if(field["type"] == FEATURE_COLOR && key == "vox_body_color") // Bluemoon ADD: Показывать естественный цвет текущей модели, пока не выбран свой оттенок.
+		return color_to_ui(get_vox_body_display_color(prefs.features))
+	if(field["type"] == FEATURE_COLOR && key == "vox_limb_color") // Bluemoon ADD: Показывать естественный цвет конечностей, пока не выбран свой оттенок.
+		return color_to_ui(get_vox_limb_display_color(prefs.features))
 	var/raw
 	if(field["scope"] == FEATURE_SCOPE_PREF)
 		if(!(key in prefs.vars))
@@ -823,9 +891,12 @@
 		return options
 
 	var/needs_species_filter = !prefs.show_mismatched_markings
+	var/vox_tail = part == "mam_tail" && istype(prefs.pref_species, /datum/species/mammal/vox) // Bluemoon ADD
 	for(var/option_name in reference)
 		var/datum/sprite_accessory/accessory = reference[option_name]
 		if(!istype(accessory))
+			continue
+		if(vox_tail && !istype(accessory, /datum/sprite_accessory/tails/mam_tails/vox)) // Bluemoon ADD: Only offer styles the Vox anatomy can use.
 			continue
 		if(needs_species_filter && accessory.recommended_species && !accessory.recommended_species.Find(prefs.pref_species.id))
 			continue
@@ -839,7 +910,7 @@
 
 /datum/character_setup/proc/mutant_part_needs_species_filter(part)
 	switch(part)
-		if("ipc_antenna", "tail_human", "mam_tail", "snout", "mam_snouts", "taur", "ears", "mam_ears")
+		if("ipc_antenna", "mam_tail", "snout", "mam_snouts", "taur", "ears", "mam_ears")
 			return TRUE
 	return FALSE
 
@@ -917,12 +988,20 @@
 
 	data["colorOverride"] = !!species.use_skintones && !!feats["genitals_use_skintone"]
 	data["cockShape"] = build_cock_shape_data()
+	if(feats["has_cock"])
+		if(feats["cock_dynamic_size"])
+			data["cockSpriteSizes"] = list(
+				"cock_flaccid_sprite_size" = cock_sprite_size_data("cock_flaccid_sprite_size"),
+				"cock_erect_sprite_size" = cock_sprite_size_data("cock_erect_sprite_size"),
+			)
+		else
+			data["cockSpriteSizes"] = list("cock_sprite_size" = cock_sprite_size_data("cock_sprite_size"))
 
 	var/list/parts = list()
 	parts += list(genital_part_block("penis", "has_cock", "Пенис", list(
-		"cock_color", "cock_shape", "cock_dynamic_size", "cock_length", "cock_max_length", "cock_min_length",
-		"cock_diameter_ratio", "cock_flaccid_length", "cock_flaccid_width",
-		"cock_erect_length", "cock_erect_width", "cock_visibility", "cock_accessible", "cock_stuffing",
+		"cock_color", "cock_shape", "cock_dynamic_size", "cock_sprite_size", "cock_length", "cock_max_length", "cock_min_length",
+		"cock_diameter_ratio", "cock_flaccid_sprite_size", "cock_flaccid_length", "cock_flaccid_width",
+		"cock_erect_sprite_size", "cock_erect_length", "cock_erect_width", "cock_visibility", "cock_accessible", "cock_stuffing",
 	)))
 	parts += list(genital_part_block("testicles", "has_balls", "Яички", list(
 		"balls_color", "balls_shape", "balls_size", "balls_visibility",
@@ -954,6 +1033,21 @@
 	data["neckfire"] = !!feats["neckfire"]
 
 	return data
+
+/datum/character_setup/proc/cock_sprite_size_data(key)
+	var/list/profile = cock_sprite_size_profile(key)
+	var/list/size_labels = profile["size_labels"]
+	return list("options" = profile["options"], "value" = size_labels[prefs.features[key]] || COCK_SPRITE_SIZE_AUTO)
+
+/datum/character_setup/proc/cock_sprite_size_profile(key)
+	var/aroused
+	switch(key)
+		if("cock_flaccid_sprite_size")
+			aroused = FALSE
+		if("cock_erect_sprite_size")
+			aroused = TRUE
+	var/use_skintone = prefs.pref_species?.use_skintones && !prefs.use_custom_skin_tone
+	return get_cock_sprite_size_profile(prefs.features["cock_shape"], prefs.features, prefs.parent?.can_have_part("taur"), use_skintone, aroused)
 
 /datum/character_setup/proc/genital_part_block(glow_key, active_key, label, list/fields, sub_glow_key)
 	var/list/feats = prefs.features
@@ -989,9 +1083,9 @@
 			return feats["breasts_sprite_variant"] != "Old"
 		if("breasts_fluid")
 			return !!feats["breasts_producing"]
-		if("cock_length", "cock_max_length", "cock_min_length", "cock_diameter_ratio")
+		if("cock_sprite_size", "cock_length", "cock_max_length", "cock_min_length", "cock_diameter_ratio")
 			return !feats["cock_dynamic_size"]
-		if("cock_flaccid_length", "cock_flaccid_width", "cock_erect_length", "cock_erect_width")
+		if("cock_flaccid_sprite_size", "cock_flaccid_length", "cock_flaccid_width", "cock_erect_sprite_size", "cock_erect_length", "cock_erect_width")
 			return !!feats["cock_dynamic_size"]
 	return TRUE
 
@@ -1667,7 +1761,7 @@
 		return
 	var/mob/user = prefs?.parent?.mob
 	if(user)
-		user.playsound_local(user, sound_path, round(user.client.prefs.get_sound_volume("bark") * 0.7), vary = TRUE, frequency = pitch, channel = sound_preview_channel)
+		user.playsound_local(user, sound_path, 70, vary = TRUE, frequency = pitch, channel = sound_preview_channel)
 
 /proc/loadout_ui_label(key)
 	switch(key)
@@ -1736,7 +1830,9 @@
 		if(LOADOUT_SUBCATEGORY_UNDERWEAR)
 			return "Бельё"
 		if(LOADOUT_SUBCATEGORY_SHIRT)
-			return "Рубашки"
+			return "Футболки и рубашки"
+		if(LOADOUT_SUBCATEGORY_TOP)
+			return "Топы и бюстгальтеры"
 		if(LOADOUT_SUBCATEGORY_SOCKS)
 			return "Носки"
 		if(LOADOUT_SUBCATEGORY_WATCHES)
@@ -1797,6 +1893,8 @@
 			if(planned_job && length(gear.restricted_roles) && !(planned_job.title in gear.restricted_roles))
 				continue
 			if(gear.donoritem && !gear.donator_ckey_check(prefs.parent?.key))
+				continue
+			if(!gear.is_species_allowed(prefs.pref_species))
 				continue
 			LAZYADD(conflicts_by_slot["[gear.slot]"], list(list("type" = gear.type, "name" = entry[LOADOUT_CUSTOM_NAME] || gear.name)))
 	data["selectedCount"] = selected_count
@@ -1893,6 +1991,8 @@
 	var/availability_reason
 	if(gear.donoritem && !gear.donator_ckey_check(prefs.parent?.key))
 		availability_reason = "Нет доступа к донатному предмету."
+	else if(!gear.is_species_allowed(prefs.pref_species))
+		availability_reason = gear.restricted_desc || "Предмет недоступен для выбранной расы."
 	else if(!unlocked)
 		availability_reason = "Не выполнены условия разблокировки. Прогресс: [row["progress"]]."
 	else if(!entry && !prefs.is_loadout_slot_available(gear.category))
@@ -1915,7 +2015,7 @@
 				continue
 			conflicts += other["name"]
 		row["conflicts"] = conflicts
-	if(row["roleMismatch"])
+	if(row["roleMismatch"] || !gear.is_species_allowed(prefs.pref_species))
 		row["conflicts"] = list()
 
 	if(!entry)
@@ -2028,6 +2128,9 @@
 		return
 	if(gear.donoritem && !gear.donator_ckey_check(user?.key))
 		to_chat(user, span_danger("Эта вещь доступна только донорам."))
+		return
+	if(!gear.is_species_allowed(prefs.pref_species))
+		to_chat(user, span_danger(gear.restricted_desc || "Предмет недоступен для выбранной расы."))
 		return
 	if(istype(gear, /datum/gear/unlockable) && !prefs.can_use_unlockable(gear))
 		to_chat(user, span_danger("Чтобы взять эту вещь, нужно выполнить условия её разблокировки."))
@@ -2256,7 +2359,7 @@
 
 		var/emissive_key = part
 		switch(part)
-			if("mam_tail", "tail_lizard", "tail_human")
+			if("mam_tail", "tail_lizard")
 				emissive_key = "tail"
 			if("mam_ears")
 				emissive_key = "ears"
@@ -2267,14 +2370,21 @@
 		parts += list(list(
 			"key" = part,
 			"label" = part_label,
-			"value" = prefs.features[part] || "",
+			"value" = mutant_part_value(part) || "", // Bluemoon EDIT
 			"options" = mutant_part_options(part),
 			"glowKey" = emissive_key,
 			"hasGlow" = (emissive_key in GLOB.emissive_parts_list),
 			"glow" = emissive_part_enabled(prefs.features, emissive_key),
+			"canPaint" = (part in appearance_paint_accessory_parts()),
 			"colors" = mutant_part_colors(part),
 		))
 	return parts
+
+/datum/character_setup/proc/mutant_part_value(part) // Bluemoon ADD
+	var/value = prefs.features[part]
+	if(part == "mam_tail" && istype(prefs.pref_species, /datum/species/mammal/vox))
+		return resolve_vox_tail_style(value)
+	return value
 
 /datum/character_setup/proc/mutant_part_colors(part)
 	var/list/rows = list()
@@ -2318,6 +2428,9 @@
 			rows += list(part_color_row("Третичный цвет", tertiary_extra, feats[tertiary_extra]))
 		return rows
 
+	if(part == "mam_tail" && istype(prefs.pref_species, /datum/species/mammal/vox)) // Bluemoon ADD: Хвост вокса перекрашивается в своей карточке в разделе «Части тела».
+		rows += list(part_color_row("Цвет", "vox_tail_color", get_vox_tail_color(feats, FALSE)))
+		return rows
 	if(feats["color_scheme"] != ADVANCED_CHARACTER_COLORING)
 		return rows
 	var/part_value = feats[part] || (species_parts ? species_parts[part] : null)
@@ -2385,6 +2498,8 @@
 			return FEATURE_COLOR_RESET
 		if("mcolor", "mcolor2", "mcolor3")
 			return FEATURE_COLOR_MUTANT
+		if("vox_body_color", "vox_limb_color", "vox_tail_color")
+			return FEATURE_COLOR_PLAIN
 	return FEATURE_COLOR_LIMITED
 
 /datum/character_setup/proc/mutant_color_black_reset(key)
@@ -2399,28 +2514,23 @@
 	if(!value || value == "None")
 		return
 	var/list/features = prefs.features
+	var/is_vox = istype(prefs.pref_species, /datum/species/mammal/vox) // Bluemoon ADD: The anatomical Vox tail is only hidden by a taur body.
 	switch(part)
 		if("tail_lizard")
 			features["taur"] = "None"
-			features["tail_human"] = "None"
-			features["mam_tail"] = "None"
-		if("tail_human")
-			features["taur"] = "None"
-			features["tail_lizard"] = "None"
 			features["mam_tail"] = "None"
 		if("mam_tail")
-			features["taur"] = "None"
-			features["tail_human"] = "None"
+			if(!is_vox) // Bluemoon EDIT
+				features["taur"] = "None"
 			features["tail_lizard"] = "None"
 		if("xenotail")
 			features["mam_tail"] = "None"
 			features["taur"] = "None"
-			features["tail_human"] = "None"
 			features["tail_lizard"] = "None"
 		if("taur")
-			features["mam_tail"] = "None"
+			if(!is_vox) // Bluemoon EDIT
+				features["mam_tail"] = "None"
 			features["xenotail"] = "None"
-			features["tail_human"] = "None"
 			features["tail_lizard"] = "None"
 			features["arachnid_spinneret"] = "None"
 		if("snout")
@@ -2477,6 +2587,10 @@
 	var/key = params["key"]
 	if(!istext(key))
 		return
+	if(key == "vox_body_color" && !can_dye_vox_body(prefs.pref_species, prefs.features["vox_body_model"])) // Bluemoon ADD
+		return
+	if(key == "vox_limb_color" && !can_dye_vox_limbs(prefs.pref_species, prefs.features["vox_body_model"])) // Bluemoon ADD
+		return
 	var/list/field
 	for(var/list/candidate in get_feature_fields())
 		if(candidate["key"] == key)
@@ -2487,13 +2601,21 @@
 
 	var/scope = field["scope"]
 	var/raw = params["value"]
+	var/list/list_options = field["options"]
+	var/list/sprite_size_labels
+	if(list_options == GLOB.cock_sprite_sizes)
+		var/list/profile = cock_sprite_size_profile(key)
+		list_options = profile["options"]
+		sprite_size_labels = profile["size_labels"]
 	if(!isnull(params["dir"]))
 		var/list/options = list()
 		var/current = read_feature_raw(key, scope)
 		switch(field["type"])
 			if(FEATURE_LIST)
-				for(var/option in field["options"])
+				for(var/option in list_options)
 					options += option
+				if(sprite_size_labels)
+					current = sprite_size_labels[current] || COCK_SPRITE_SIZE_AUTO
 				if(field["deletable"])
 					options.Insert(1, "")
 					if(!current)
@@ -2537,7 +2659,7 @@
 				prefs.features -= key
 				preview_dirty = TRUE
 				return
-			if(!(raw in field["options"]))
+			if(!(raw in list_options))
 				return
 			write_feature(key, raw, scope)
 			apply_list_cascade(key, raw)
@@ -2560,6 +2682,10 @@
 			var/new_color = sanitize_color_value(isnull(raw) ? params["color"] : raw, field["colorCheck"], null, current)
 			if(isnull(new_color))
 				return
+			if(key == "vox_body_color") // Bluemoon ADD
+				new_color = sanitize_vox_body_color(new_color)
+			if(key == "vox_limb_color") // Bluemoon ADD
+				new_color = sanitize_vox_limb_color(new_color)
 			write_feature(key, new_color, scope)
 
 		if(FEATURE_CYCLE)
@@ -2636,7 +2762,7 @@
 			var/mob/living/body = usr?.mind?.current
 			if(isliving(body))
 				message_admins("[usr.ckey]/[body.real_name] [ADMIN_FLW(body)][body.stat == DEAD ? " (DEAD)" : ""] меняет Non-Con с [old_value] на [new_value].")
-				log_admin("[usr.ckey]/[body.real_name][body.stat == DEAD ? " (DEAD)" : ""] меняет Non-Con с [old_value] на [new_value].")
+				log_game("[usr.ckey]/[body.real_name][body.stat == DEAD ? " (DEAD)" : ""] меняет Non-Con с [old_value] на [new_value].")
 				body.balloon_alert_to_viewers("Non-Con: [old_value] -> [new_value]")
 
 /datum/character_setup/proc/set_part_color(list/params)
@@ -2651,9 +2777,13 @@
 			break
 	if(!row)
 		return
+	if(key == "vox_tail_color" && !can_dye_vox_tail(prefs.pref_species)) // Bluemoon ADD
+		return
 	var/new_color = sanitize_color_value(params["color"], row["colorCheck"], row["blackReset"], prefs.features[key])
 	if(isnull(new_color))
 		return
+	if(key == "vox_tail_color") // Bluemoon ADD
+		new_color = sanitize_vox_tail_color(new_color)
 	prefs.features[key] = new_color
 	preview_dirty = TRUE
 
@@ -2665,7 +2795,7 @@
 		return
 	var/is_cycle = !isnull(params["dir"])
 	var/list/options = mutant_part_options(part, is_cycle)
-	var/new_value = is_cycle ? cycle_choice(prefs.features[part], options, params["dir"]) : params["value"]
+	var/new_value = is_cycle ? cycle_choice(mutant_part_value(part), options, params["dir"]) : params["value"] // Bluemoon EDIT
 	if(!istext(new_value) || !(new_value in options))
 		return
 	prefs.features[part] = new_value
@@ -2698,7 +2828,7 @@
 			reference = GLOB.hair_styles_list
 		if("facial")
 			pref_key = "facial_hair_style"
-			reference = GLOB.facial_hair_styles_list
+			reference = filter_facial_hair_by_species(GLOB.facial_hair_styles_list, prefs.pref_species.id) // Bluemoon EDIT
 			required_trait = FACEHAIR
 		if("grad")
 			pref_key = "grad_style"
@@ -2749,6 +2879,8 @@
 
 	recheck_mutant_colors()
 	prefs.eye_type = prefs.pref_species.eye_type
+	if(!prefs.pref_species.can_blink_style(prefs.blink_style))
+		prefs.blink_style = prefs.pref_species.default_blink_style
 	preview_dirty = TRUE
 
 /datum/character_setup/proc/recheck_mutant_colors()
@@ -2967,7 +3099,21 @@
 	for(var/lawset_name in config_laws)
 		lawset_options += lawset_name
 
+	var/list/blood_type_options = list(list("label" = "Рандом", "value" = BLOOD_TYPE_RANDOM, "description" = "Случайная группа при создании персонажа."))
+	for(var/blood_type in GLOB.regular_bloods)
+		var/description = "Без дополнительных бонусов."
+		switch(blood_type)
+			if("O-", "O+")
+				description = "Донорская кровь [blood_type] подходит только той же группе и резусу."
+			if("A-", "A+")
+				description = "+[BLOOD_TYPE_A_VIRUS_RESISTANCE] п. п. к сопротивлению заражению вирусами при контакте или через воздух."
+			if("B-", "B+")
+				description = "+[BLOOD_TYPE_B_STAMINA_BONUS] к максимальному запасу выносливости."
+		blood_type_options += list(list("label" = blood_type, "value" = blood_type, "description" = description))
+
 	options_cache = list(
+		"bloodTypes" = blood_type_options,
+		"rigHardlightOptions" = GLOB.rig_hardlight_options,
 		"securityDepts" = GLOB.security_depts_prefs,
 		"aiCoreScreens" = GLOB.ai_core_display_screens,
 		"pdaStyles" = GLOB.pda_styles,
@@ -2988,10 +3134,13 @@
 	data["slotNameReplace"] = prefs.character_slot_name_replace
 	data["defaultSlot"] = prefs.default_slot
 	data["characterRevision"] = character_revision
+	data["previewField"] = background_preview?.field
+	data["previewVersion"] = background_preview_version
 	data["characterName"] = prefs.real_name
 	data["speciesName"] = prefs.pref_species.name
 	data["tab"] = prefs.character_settings_tab
 	data["theme"] = prefs.character_setup_theme
+	data["appearanceSplitView"] = !!prefs.character_setup_appearance_split_view
 	data["autoSaveOnSwitch"] = prefs.character_setup_autosave
 	data["autoSaveActivePreset"] = prefs.character_setup_preset_autosave
 	var/list/presets_data = list()
@@ -3013,6 +3162,9 @@
 	data["activeCharacterPreset"] = prefs.active_character_preset
 	data["selectedCharacterPreset"] = selected_character_preset
 	data["emissivesAllowed"] = !!prefs.features["allow_emissives"]
+	var/paint_blocked_reason = hair_paint_blocked_reason(user?.client)
+	data["hairPaintAllowed"] = isnull(paint_blocked_reason)
+	data["hairPaintBlockedReason"] = paint_blocked_reason
 	data["hasUnsavedChanges"] = character_state() != saved_character_state
 	data["saveNotice"] = save_notice
 	data["playingSoundPreview"] = world.time < sound_preview_until ? sound_preview_kind : null
@@ -3089,7 +3241,10 @@
 	data["hideCkey"] = prefs.hide_ckey
 	data["customBloodColor"] = prefs.custom_blood_color
 	data["bloodColor"] = prefs.blood_color
+	data["bloodType"] = prefs.blood_type
+	data["canSelectBloodType"] = prefs.pref_species.can_choose_blood_type()
 	data["hardsuitWithTail"] = !!prefs.features["hardsuit_with_tail"]
+	data["rigHardlightLayers"] = prefs.rig_hardlight_layers
 
 	data["secDept"] = prefs.prefered_security_department
 	data["aiCoreDisplay"] = prefs.preferred_ai_core_display
@@ -3526,7 +3681,7 @@
 	return {"Форматирование описания персонажа:
 
 *текст* или _текст_ — курсив
-!текст! — жирный
+!текст! или **текст** — жирный
 ^текст^ — крупный шрифт
 |текст| — по центру
 ((текст)) — мелкий шрифт
@@ -3534,7 +3689,7 @@
 - Списки: строка начинается с * (поддерживаются вложенные)
 --- — горизонтальная линия
 -=RRGGBB текст =- — цвет (hex, например -=ff0000 красный=- , -=00ff00 зелёный=-)
-Экранирование: \\* \\! \\_ \\^ \\| \\( \\)
+Экранирование: \\* \\! \\_ \\^ \\| \\(( \\))
 "}
 
 /datum/character_setup/proc/format_help()
@@ -3558,51 +3713,150 @@
 		if("ooc_notes")
 			prefs.features["ooc_notes"] = clip_text(text, MAX_FLAVOR_LEN)
 		if("security_records")
-			prefs.security_records = clip_text(text, MAX_FLAVOR_LEN)
+			prefs.security_records = encode_character_record(text)
 		if("medical_records")
-			prefs.medical_records = clip_text(text, MAX_FLAVOR_LEN)
+			prefs.medical_records = encode_character_record(text)
 		if("deathgasp")
 			if(isnull(text))
 				return
 			prefs.features["custom_deathgasp"] = strip_html_simple("[text]", MAX_DEATHGASP_LEN)
 		else
 			return FALSE
+	if(background_preview?.field == field && background_preview.is_current())
+		var/list/config = text_field_config(field)
+		background_preview.set_source(config[2])
 	return TRUE
 
-/datum/character_setup/proc/edit_text_field(list/params)
-	var/field = "[params["field"]]"
-	var/list/config
+// Заголовок, текущий текст, ограничение длины и поддержка форматирования.
+/datum/character_setup/proc/text_field_config(field)
 	switch(field)
 		if("flavor_text")
-			config = list("Описание при осмотре", prefs.features["flavor_text"], MAX_FLAVOR_LEN)
+			return list("Описание при осмотре", prefs.features["flavor_text"], MAX_FLAVOR_LEN, TRUE)
 		if("naked_flavor_text")
-			config = list("Описание без одежды", prefs.features["naked_flavor_text"], MAX_FLAVOR_LEN)
+			return list("Описание без одежды", prefs.features["naked_flavor_text"], MAX_FLAVOR_LEN, TRUE)
 		if("silicon_flavor_text")
-			config = list("Описание силикона", prefs.features["silicon_flavor_text"], MAX_FLAVOR_LEN)
+			return list("Описание силикона", prefs.features["silicon_flavor_text"], MAX_FLAVOR_LEN, TRUE)
 		if("taste")
-			config = list("Описание вкуса", prefs.vore_taste, MAX_TASTE_LEN)
+			return list("Описание вкуса", prefs.vore_taste, MAX_TASTE_LEN, FALSE)
 		if("smell")
-			config = list("Описание запаха", prefs.vore_smell, MAX_TASTE_LEN)
+			return list("Описание запаха", prefs.vore_smell, MAX_TASTE_LEN, FALSE)
 		if("species_lore")
-			config = list("Предыстория вида", prefs.features["custom_species_lore"], MAX_FLAVOR_LEN)
+			return list("Предыстория вида", prefs.features["custom_species_lore"], MAX_FLAVOR_LEN, TRUE)
 		if("ooc_notes")
-			config = list("OOC-заметки", prefs.features["ooc_notes"], MAX_FLAVOR_LEN)
+			return list("OOC-заметки", prefs.features["ooc_notes"], MAX_FLAVOR_LEN, TRUE)
 		if("security_records")
-			config = list("Охранные записи", prefs.security_records, MAX_FLAVOR_LEN)
+			return list("Охранные записи", html_decode(prefs.security_records), MAX_FLAVOR_LEN, TRUE)
 		if("medical_records")
-			config = list("Медицинские записи", prefs.medical_records, MAX_FLAVOR_LEN)
+			return list("Медицинские записи", html_decode(prefs.medical_records), MAX_FLAVOR_LEN, TRUE)
 		if("deathgasp")
-			config = list("Эмоут смерти", prefs.features["custom_deathgasp"], MAX_DEATHGASP_LEN)
-		else
-			return
+			return list("Эмоут смерти", prefs.features["custom_deathgasp"], MAX_DEATHGASP_LEN, FALSE)
+
+/datum/character_setup/proc/edit_text_field(list/params)
+	var/field = params["field"]
+	var/list/config = text_field_config(field)
+	if(!config)
+		return
 	var/opened_slot = prefs.default_slot
 	var/mob/user = prefs.parent?.mob
-	var/new_text = tgui_input_text(user, "", config[1], config[2], config[3], TRUE, FALSE, 0, FALSE, format_help_text())
-	if(isnull(new_text))
-		return TRUE
-	if(prefs.default_slot != opened_slot)
+	var/hint = config[4] ? format_help_text() : null
+	var/new_text = tgui_input_text(user, "", config[1], config[2], config[3], multiline = TRUE, hint = hint)
+	if(isnull(new_text) || QDELETED(src) || !prefs || user?.client?.prefs != prefs || prefs.default_slot != opened_slot)
 		return TRUE
 	return apply_text_edit(field, new_text)
+
+/datum/character_background_preview
+	var/datum/character_setup/setup
+	var/datum/tgui/preview_ui
+	var/slot
+	var/revision
+	var/field
+	var/label
+	var/source_text
+	var/display_text
+	var/preview_html
+
+/datum/character_background_preview/New(datum/character_setup/setup)
+	..()
+	src.setup = setup
+	slot = setup.prefs.default_slot
+	revision = setup.character_revision
+
+/datum/character_background_preview/Destroy(force, ...)
+	if(setup?.background_preview == src)
+		setup.background_preview = null
+	setup = null
+	preview_ui?.close()
+	preview_ui = null
+	return ..()
+
+/datum/character_background_preview/proc/is_current()
+	var/datum/preferences/prefs = setup?.prefs
+	return prefs && prefs.character_settings_tab == BACKGROUND_CHAR_TAB && prefs.default_slot == slot && setup.character_revision == revision
+
+/datum/character_background_preview/ui_state(mob/user)
+	return GLOB.always_state
+
+/datum/character_background_preview/ui_status(mob/user, datum/ui_state/state)
+	if(!is_current() || user?.client?.prefs != setup.prefs)
+		return UI_CLOSE
+	return ..()
+
+/datum/character_background_preview/ui_close(mob/user, datum/tgui/ui)
+	. = ..()
+	preview_ui = null
+	if(!ui.parent_ui?.closing && user?.client?.prefs == setup.prefs)
+		ui.parent_ui?.send_update(list("previewField" = null))
+	qdel(src)
+
+/datum/character_background_preview/ui_data(mob/user)
+	return list("label" = label, "html" = preview_html)
+
+/datum/character_background_preview/proc/show_field(datum/tgui/parent_ui, new_field, list/config)
+	field = new_field
+	label = config[1]
+	display_text = null
+	set_source(config[2])
+	if(preview_ui)
+		return
+	preview_ui = new(parent_ui.user, src, "CharacterBackgroundPreview", "Предпросмотр", parent_ui)
+	preview_ui.window_key = "CharacterBackgroundPreview"
+	preview_ui.set_autoupdate(FALSE)
+	if(!preview_ui.open() && !QDELETED(src))
+		qdel(src)
+
+/datum/character_background_preview/proc/set_source(text)
+	// Запоздалые фрагменты от предыдущей версии текста больше не применимы.
+	setup.background_preview_version++
+	source_text = text || ""
+	update_text(source_text)
+
+/datum/character_background_preview/proc/update_text(text)
+	if(display_text == text)
+		return
+	display_text = text
+	preview_html = format_flavor_for_tgui(text)
+	if(preview_ui?.initialized)
+		preview_ui.send_update()
+	else if(preview_ui)
+		preview_ui.update_on_ready = TRUE
+
+/datum/character_background_preview/proc/update_draft(list/params)
+	if(params["version"] != setup.background_preview_version)
+		return
+	if(params["reset"])
+		update_text(source_text)
+		return
+	// Каждый фрагмент отсчитывается от подтверждённого текста, независимо от предыдущих правок.
+	var/prefix = params["prefix"]
+	var/suffix = params["suffix"]
+	var/inserted = params["text"]
+	if(!istext(inserted) || !isnum(prefix) || !isnum(suffix) || prefix < 0 || suffix < 0 || prefix != round(prefix) || suffix != round(suffix))
+		return
+	var/source_length = length_char(source_text)
+	if(prefix + suffix > source_length || prefix + suffix + length_char(inserted) > MAX_FLAVOR_LEN)
+		return
+	var/draft = copytext_char(source_text, 1, prefix + 1) + inserted + copytext_char(source_text, source_length - suffix + 1)
+	update_text(setup.clip_text(draft, MAX_FLAVOR_LEN))
 
 /datum/character_setup/proc/build_background_data()
 	var/list/data = list()
@@ -3615,11 +3869,12 @@
 	data["speciesLore"] = prefs.features["custom_species_lore"]
 	data["oocNotes"] = prefs.features["ooc_notes"]
 	data["deathgasp"] = prefs.features["custom_deathgasp"]
-	data["securityRecords"] = prefs.security_records
-	data["medicalRecords"] = prefs.medical_records
+	data["securityRecords"] = html_decode(prefs.security_records)
+	data["medicalRecords"] = html_decode(prefs.medical_records)
 
 	data["headshots"] = build_headshot_slots(prefs.features["headshot_links"], MAX_HEADSHOTS)
 	data["nakedHeadshots"] = build_headshot_slots(prefs.features["headshot_naked_links"], MAX_HEADSHOTS_NAKED)
+	data["autoBorgHeadshot"] = !!prefs.features["auto_borg_headshot"]
 	data["headshotMaxLen"] = CHARACTER_SETUP_HEADSHOT_MAX_LEN
 	data["assPhoto"] = prefs.features["ass_photo"] || ""
 
@@ -3642,13 +3897,9 @@
 	if(!preview_dirty || preview_update_pending)
 		return
 	prune_viewer_screens()
-	var/viewport_ready = FALSE
-	for(var/viewer in viewer_screens)
-		var/atom/movable/screen/map_view/character_setup_screen/viewer_screen = viewer_screens[viewer]
-		if(viewer_screen.viewport_width)
-			viewport_ready = TRUE
-			break
-	if(!viewport_ready)
+	// Размер карты нужен только для кадра: саму внешность можно собрать и до замера.
+	// Иначе пропущенный onResize от ByondUi оставляет редактор без модели навсегда.
+	if(!length(viewer_screens))
 		return
 	preview_update_pending = TRUE
 	addtimer(CALLBACK(src, PROC_REF(run_preview_update)), SSjob.initialized ? 0.1 SECONDS : 1 SECONDS)
@@ -3660,7 +3911,12 @@
 		preview_dirty = TRUE
 		preview_update_pending = FALSE
 		stack_trace("Ошибка сборки превью персонажа: [error]")
+		// Один сбой не должен оставлять окно без модели до следующего действия игрока.
+		if(preview_update_failures < CHARACTER_PREVIEW_UPDATE_RETRIES && !QDELETED(src))
+			preview_update_failures++
+			addtimer(CALLBACK(src, PROC_REF(schedule_preview_update)), 1 SECONDS, TIMER_UNIQUE | TIMER_OVERRIDE)
 		return
+	preview_update_failures = 0
 	preview_update_pending = FALSE
 	if(!QDELETED(src))
 		schedule_preview_update()
@@ -3716,7 +3972,7 @@
 			viewer_screen.update_character(viewer_screen.cached_source, prefs.bgstate, preview_auto_fit, prefs.character_setup_single_view, preview_direction, preview_zoom, preview_reference, preview_background_style)
 	push_preview_update(character_changed)
 
-/datum/character_setup/ui_act(action, list/params)
+/datum/character_setup/ui_act(action, list/params, datum/tgui/ui)
 	. = ..()
 	if(. || !prefs)
 		return
@@ -3770,6 +4026,14 @@
 				return
 			prefs.character_setup_theme = new_theme
 			prefs.save_pref_var("character_setup_theme")
+			return TRUE
+
+		if("set_appearance_split_view")
+			var/split_view = !!params["value"]
+			if(split_view == prefs.character_setup_appearance_split_view)
+				return
+			prefs.character_setup_appearance_split_view = split_view
+			prefs.save_pref_var("character_setup_appearance_split_view")
 			return TRUE
 
 		if("switch_slot")
@@ -3828,6 +4092,10 @@
 			if(!prefs.load_character(prefs.default_slot, bypass_cooldown = TRUE))
 				save_notice = "Не удалось загрузить сохранённого персонажа."
 				return TRUE
+			var/mob/living/silicon/robot/robot = usr
+			if(istype(robot) && robot.mind)
+				robot.mind.auto_borg_headshot = !!prefs.features["auto_borg_headshot"]
+				robot.profile?.update_static_data_for_all_viewers(ignore_cooldown = TRUE)
 			save_notice = "Восстановлено последнее сохранение."
 			character_revision++
 			preview_dirty = TRUE
@@ -3839,15 +4107,15 @@
 
 		if("delete_slot")
 			var/del_slot = num_param(params["slot"])
-			if(isnull(del_slot))
-				del_slot = prefs.default_slot
-			prefs.delete_character(del_slot)
+			if(!prefs.delete_character(del_slot))
+				return
 			character_revision++
 			preview_dirty = TRUE
 			return TRUE
 
 		if("randomize")
 			prefs.random_character()
+			character_revision++
 			preview_dirty = TRUE
 			return TRUE
 
@@ -3935,8 +4203,7 @@
 			if(!viewer_screen.set_viewport_size(width, height))
 				return
 			if(!was_ready)
-				// Замер приходит после winset из ByondUi: подкарту уже создали, можно регистрировать плоскости.
-				viewer_screen.display_to_client(usr.client)
+				// Первый замер приходит после winset из ByondUi: перерисовываем кадр с учётом его сторон.
 				push_preview_update()
 			schedule_preview_update()
 			return FALSE
@@ -3973,6 +4240,13 @@
 			usr.mind?.hide_ckey = prefs.hide_ckey
 			return TRUE
 
+		if("set_blood_type")
+			var/new_blood_type = params["value"]
+			if(!prefs.pref_species.can_choose_blood_type() || (new_blood_type != BLOOD_TYPE_RANDOM && !(new_blood_type in GLOB.regular_bloods)))
+				return FALSE
+			prefs.blood_type = new_blood_type
+			return TRUE
+
 		if("toggle_custom_blood_color")
 			prefs.custom_blood_color = !prefs.custom_blood_color
 			return TRUE
@@ -3985,6 +4259,16 @@
 		if("toggle_hardsuit_with_tail")
 			prefs.features["hardsuit_with_tail"] = !prefs.features["hardsuit_with_tail"]
 			preview_dirty = TRUE
+			return TRUE
+
+		if("toggle_rig_hardlight_layer")
+			var/layer_key = params["key"]
+			if(!istext(layer_key) || !(layer_key in GLOB.rig_hardlight_options))
+				return FALSE
+			if(layer_key in prefs.rig_hardlight_layers)
+				prefs.rig_hardlight_layers -= layer_key
+			else
+				prefs.rig_hardlight_layers += layer_key
 			return TRUE
 
 		if("set_sec_dept")
@@ -4070,6 +4354,27 @@
 			prefs.SetChoices(usr)
 			return TRUE
 
+		if("preview_background", "update_background_preview")
+			if(prefs.character_settings_tab != BACKGROUND_CHAR_TAB || params["character_slot"] != prefs.default_slot || params["revision"] != character_revision)
+				return
+			var/field = params["field"]
+			if(!istext(field))
+				return
+			if(action == "update_background_preview")
+				if(background_preview && background_preview.field == field && background_preview.is_current())
+					background_preview.update_draft(params)
+				return
+			var/list/config = text_field_config(field)
+			if(!config || !config[4])
+				return
+			if(background_preview?.field == field)
+				QDEL_NULL(background_preview)
+				return TRUE
+			if(!background_preview)
+				background_preview = new(src)
+			background_preview.show_field(ui, field, config)
+			return TRUE
+
 		if("edit_text")
 			return edit_text_field(params)
 
@@ -4081,6 +4386,15 @@
 
 		if("set_silicon_flavor_text")
 			return apply_text_edit("silicon_flavor_text", params["text"])
+
+		if("toggle_auto_borg_headshot")
+			var/new_value = !prefs.features["auto_borg_headshot"]
+			prefs.features["auto_borg_headshot"] = new_value
+			var/mob/living/silicon/robot/robot = usr
+			if(istype(robot) && robot.mind)
+				robot.mind.auto_borg_headshot = new_value
+				robot.profile?.update_static_data_for_all_viewers(ignore_cooldown = TRUE)
+			return TRUE
 
 		if("set_taste")
 			return apply_text_edit("taste", params["text"])
@@ -4139,6 +4453,18 @@
 
 		if("open_tattoo_manager")
 			open_tattoo_manager()
+			return TRUE
+
+		if("open_accessory_paint")
+			open_accessory_paint_editor(usr, params["part"])
+			return TRUE
+
+		if("open_genital_paint")
+			open_genital_paint_editor(usr, params["part"])
+			return TRUE
+
+		if("open_marking_paint")
+			open_marking_paint_editor(usr, num_param(params["index"]))
 			return TRUE
 
 		if("marking_add")
@@ -4439,6 +4765,47 @@
 			preview_dirty = TRUE
 			return TRUE
 
+		if("toggle_blinking")
+			prefs.blink_enabled = !prefs.blink_enabled
+			preview_dirty = TRUE
+			return TRUE
+
+		if("set_blink_style")
+			var/list/allowed_styles = list()
+			for(var/style in GLOB.blink_styles)
+				if(prefs.pref_species?.can_blink_style(style))
+					allowed_styles += style
+			var/new_style = isnull(params["dir"]) ? params["value"] : cycle_choice(prefs.blink_style, allowed_styles, params["dir"])
+			if(!(new_style in allowed_styles))
+				return
+			prefs.blink_style = new_style
+			preview_dirty = TRUE
+			return TRUE
+
+		if("set_blink_speed")
+			var/list/speed_options = list()
+			for(var/speed in GLOB.blink_speeds)
+				speed_options += speed
+			var/new_speed = isnull(params["dir"]) ? num_param(params["value"]) : cycle_choice(prefs.blink_speed, speed_options, params["dir"])
+			if(!(new_speed in speed_options))
+				return
+			prefs.blink_speed = new_speed
+			preview_dirty = TRUE
+			return TRUE
+
+		if("set_eyelid_color")
+			var/new_eyelid_color = sanitize_color_value(params["color"], FEATURE_COLOR_PLAIN, null, prefs.eyelid_color)
+			if(isnull(new_eyelid_color))
+				return
+			prefs.eyelid_color = new_eyelid_color
+			preview_dirty = TRUE
+			return TRUE
+
+		if("reset_eyelid_color")
+			prefs.eyelid_color = ""
+			preview_dirty = TRUE
+			return TRUE
+
 		if("toggle_emissive_part")
 			var/part = params["part"]
 			if(!istext(part))
@@ -4459,9 +4826,14 @@
 			var/new_sprite = params["value"]
 			if(!istext(new_sprite) || !prefs.pref_species)
 				return
-			if(!(new_sprite in prefs.pref_species.allowed_limb_ids))
-				return
-			prefs.chosen_limb_id = new_sprite
+			if(istype(prefs.pref_species, /datum/species/mammal/vox)) // Bluemoon ADD
+				if(!(new_sprite in GLOB.vox_body_models))
+					return
+				prefs.features["vox_body_model"] = new_sprite
+			else
+				if(!(new_sprite in prefs.pref_species.allowed_limb_ids))
+					return
+				prefs.chosen_limb_id = new_sprite
 			preview_dirty = TRUE
 			return TRUE
 
@@ -4492,6 +4864,13 @@
 			if(!(hair_tab in list("hair", "facial", "grad")))
 				return
 			prefs.open_hair_style_picker(usr, hair_tab)
+			return TRUE
+
+		if("open_hair_paint")
+			var/target = params["target"]
+			if(target != "hair" && target != "facial_hair")
+				return
+			open_hair_paint_editor(usr, target == "facial_hair")
 			return TRUE
 
 		if("set_limb")

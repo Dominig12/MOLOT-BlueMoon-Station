@@ -10,6 +10,7 @@ import {
   Tabs,
 } from '../../../components';
 import {
+  AppearancePaintButton,
   AppearanceSubTab,
   asArray,
   asOptions,
@@ -17,14 +18,11 @@ import {
   CycleChoice,
   FeatureField,
   FieldRow,
-  getAppearanceSplitView,
   getAppearanceSubTab,
   renderFeatureField,
   SelectRow,
-  setAppearanceSplitView,
   setAppearanceSubTab,
   SettingsGrid,
-  subscribeAppearanceSplitView,
   subscribeAppearanceSubTab,
   TabDataMissing,
   TextRow,
@@ -46,6 +44,7 @@ interface MutantPart {
   glowKey: string;
   hasGlow: boolean;
   glow: boolean;
+  canPaint: boolean;
   colors?: MutantPartColor[];
 }
 
@@ -67,12 +66,22 @@ interface AppearanceData {
   useCustomSkinTone: boolean;
   skinToneOptions: string[];
   hasMutantColors: boolean;
+  canChangeVoxBodyColor?: boolean; // Bluemoon ADD
+  canChangeVoxLimbColor?: boolean; // Bluemoon ADD
+  canChangeBodySize: boolean; // Bluemoon ADD
 
   hasEyes: boolean;
   hasEyecolor: boolean;
   eyeType: string;
   eyeTypes: string[];
   eyesGlow: boolean;
+  blinkEnabled: boolean;
+  blinkStyle: string;
+  blinkStyles: { value: string; label: string }[];
+  blinkSpeed: number;
+  blinkSpeeds: { value: number; label: string }[];
+  eyelidColor: string;
+  eyelidColorAuto: boolean;
 
   hasHair: boolean;
   hairStyle: string;
@@ -95,6 +104,7 @@ interface AppearanceData {
 
 interface AppearanceContext {
   emissivesAllowed: boolean;
+  appearanceSplitView?: boolean | 0 | 1;
   appearance?: AppearanceData;
   featureFields?: FeatureField[];
 }
@@ -164,6 +174,15 @@ const MutantPartCard = (props: { part: MutantPart }) => {
             />
           </CycleChoice>
         </Stack.Item>
+        {!!part.canPaint && (
+          <Stack.Item>
+            <AppearancePaintButton
+              label={`Попиксельная раскраска: ${part.label}`}
+              disabledReason={!part.value || part.value === 'None' ? 'Сначала выберите стиль' : undefined}
+              onClick={() => act('open_accessory_paint', { part: part.key })}
+            />
+          </Stack.Item>
+        )}
         {!!data.emissivesAllowed && !!part.hasGlow && (
           <Stack.Item>
             <Button
@@ -198,19 +217,11 @@ export const AppearanceTab = () => {
   const [subTab, setSubTabLocal] = useState<AppearanceSubTab>(
     getAppearanceSubTab()
   );
-  const [splitView, setSplitViewLocal] = useState(getAppearanceSplitView());
+  const splitView = !!(data.appearanceSplitView ?? true);
 
   useEffect(
     () =>
       subscribeAppearanceSubTab(() => setSubTabLocal(getAppearanceSubTab())),
-    []
-  );
-
-  useEffect(
-    () =>
-      subscribeAppearanceSplitView(() =>
-        setSplitViewLocal(getAppearanceSplitView())
-      ),
     []
   );
 
@@ -232,7 +243,6 @@ export const AppearanceTab = () => {
     setSubTabLocal(next);
     setAppearanceSubTab(next);
   };
-  const toggleSplitView = () => setAppearanceSplitView(!splitView);
 
   const showBody = !splitView || activeSubTab === 'body';
   const showParts = !splitView || activeSubTab === 'parts';
@@ -259,7 +269,9 @@ export const AppearanceTab = () => {
               ? 'Показать внешность одной вкладкой'
               : 'Разделить внешность на подсекции'
           }
-          onClick={toggleSplitView}
+          onClick={() =>
+            act('set_appearance_split_view', { value: !splitView })
+          }
         />
       }
     >
@@ -364,14 +376,17 @@ export const AppearanceTab = () => {
             </>
           )}
           {fieldIf(appearance.hasMutantColors, 'mcolor')}
+          {fieldIf(!!appearance.canChangeVoxBodyColor, 'vox_body_color')}
+          {fieldIf(!!appearance.canChangeVoxLimbColor, 'vox_limb_color')}
           {fieldIf(appearance.hasMutantColors, 'mcolor2')}
           {fieldIf(appearance.hasMutantColors, 'mcolor3')}
           {fieldIf(
             appearance.hasMutantColors && appearance.useSkintones,
             'genitals_use_skintone'
           )}
-          {fieldIf(appearance.hasMutantColors, 'body_size')}
-          {fieldIf(appearance.hasMutantColors, 'normalized_size')}
+          {field('character_height')}
+          {fieldIf(appearance.canChangeBodySize, 'body_size')}
+          {fieldIf(appearance.canChangeBodySize, 'normalized_size')}
           {fieldIf(appearance.hasMutantColors, 'fuzzy')}
           {!!appearance.hasMutantColors && (
             <>
@@ -411,6 +426,42 @@ export const AppearanceTab = () => {
                 action="toggle_emissive_part"
                 params={{ part: 'eyes' }}
               />
+              <ToggleRow
+                label="Моргание и продвинутые настройки"
+                value={appearance.blinkEnabled}
+                action="toggle_blinking"
+              />
+              {!!appearance.blinkEnabled && (
+                <>
+                  <SelectRow
+                    label="Тип моргания"
+                    value={appearance.blinkStyle}
+                    options={appearance.blinkStyles || []}
+                    action="set_blink_style"
+                    onCycle={(dir) => act('set_blink_style', { dir })}
+                  />
+                  <SelectRow
+                    label="Скорость моргания"
+                    value={appearance.blinkSpeed}
+                    options={appearance.blinkSpeeds || []}
+                    action="set_blink_speed"
+                    onCycle={(dir) => act('set_blink_speed', { dir })}
+                  />
+                  <ColorField
+                    label="Цвет век"
+                    value={appearance.eyelidColor}
+                    action="set_eyelid_color"
+                  >
+                    {!appearance.eyelidColorAuto && (
+                      <Button
+                        icon="undo"
+                        tooltip="Вернуть цвет кожи"
+                        onClick={() => act('reset_eyelid_color')}
+                      />
+                    )}
+                  </ColorField>
+                </>
+              )}
               {!!appearance.hasEyecolor &&
                 (values.split_eye_colors ? (
                   <>

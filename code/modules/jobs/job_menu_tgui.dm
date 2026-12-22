@@ -63,6 +63,14 @@ GLOBAL_LIST_INIT(job_menu_antag_spawners, list(
 		job_menu = new(JOB_MENU_PREFS, src)
 	job_menu.ui_interact(user)
 
+// В обоих меню отключено автообновление, а доступ к профессиям может измениться при открытом окне.
+/client/proc/refresh_job_menus()
+	if(!QDELETED(prefs?.job_menu))
+		SStgui.update_uis(prefs.job_menu)
+	var/mob/dead/new_player/lobby_player = src?.mob
+	if(istype(lobby_player) && !QDELETED(lobby_player.job_menu))
+		SStgui.update_uis(lobby_player.job_menu)
+
 // Основные стейты для УИ, подсасывает старые значения не меняя их
 /datum/job_menu/ui_state(mob/user)
 	switch(mode)
@@ -502,7 +510,7 @@ GLOBAL_LIST_INIT(job_menu_antag_spawners, list(
 		"qareen" = "Кварены", // отсылко
 		"imaginary_friend" = "Воображаемый Друг",
 		"antag_training" = "Тренировка Антагониста",
-		"ipc_shell" = "Оболочки ИПЦ",
+		"synth_shell" = "Оболочки синтетиков",
 		"AICorpse" = "ИИ",
 		"robot" = "Роботы",
 		"facehugger" = "Лицехваты",
@@ -787,7 +795,7 @@ GLOBAL_LIST_INIT(job_menu_antag_spawners, list(
 			if(!SSticker || !SSticker.IsRoundInProgress())
 				to_chat(ui_user, "<span class='danger'>Раунд ещё не начался или уже закончился...</span>")
 				return
-			if(!entry_allowed(ui_user))
+			if(!lobby_entry_allowed(ui_user))
 				return
 			var/mob/dead/new_player/joiner = ui_user
 			joiner.AttemptLateSpawn(job_title)
@@ -800,7 +808,7 @@ GLOBAL_LIST_INIT(job_menu_antag_spawners, list(
 			if(mode == JOB_MENU_LATEJOIN)
 				if(!isnewplayer(ui_user))
 					return
-				if(!entry_allowed(ui_user))
+				if(!lobby_entry_allowed(ui_user))
 					return
 			else if(mode == JOB_MENU_GHOST)
 				if(!isobserver(ui_user))
@@ -894,7 +902,7 @@ GLOBAL_LIST_INIT(job_menu_antag_spawners, list(
 			return
 
  // Проверки входа в раунд при разных условиях
-/datum/job_menu/proc/entry_allowed(mob/user)
+/proc/lobby_entry_allowed(mob/user)
 	if(!GLOB.enter_allowed)
 		to_chat(user, "<span class='notice'>Администрация запретила вход в игру!</span>")
 		return FALSE

@@ -1,5 +1,6 @@
 #define DEFAULT_DOOMSDAY_TIMER 4500
 #define DOOMSDAY_ANNOUNCE_INTERVAL 600
+#define DOOMSDAY_IPC_REBOOT_TIME (5 SECONDS) // Bluemoon ADD
 
 GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 		/obj/machinery/field/containment,
@@ -21,7 +22,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 //The malf AI action subtype. All malf actions are subtypes of this.
 /datum/action/innate/ai
 	name = "AI Action"
-	desc = "You aren't entirely sure what this does, but it's very beepy and boopy."
+	desc = "Вы не совсем понимаете, что это делает, но оно забавно пищит и жужжит."
 	background_icon_state = "bg_tech_blue"
 	icon_icon = 'icons/mob/actions/actions_AI.dmi'
 	check_flags = AB_CHECK_CONSCIOUS //can't doomsday if dead.
@@ -33,7 +34,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/New()
 	..()
-	desc = "[desc] It has [uses] use\s remaining."
+	desc = "[desc] Осталось применений: [uses]."
 
 /datum/action/innate/ai/Destroy()
 	owner_AI = null
@@ -71,7 +72,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 	if(uses)
 		if(!silent)
 			to_chat(owner, "<span class='notice'>[name] now has <b>[uses]</b> use[uses > 1 ? "s" : ""] remaining.</span>")
-		desc = "[initial(desc)] It has [uses] use\s remaining."
+		desc = "[initial(desc)] Осталось применений: [uses]."
 		UpdateButtons()
 		return
 	if(initial(uses) > 1) //no need to tell 'em if it was one-use anyway!
@@ -100,7 +101,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 	if(uses)
 		if(!silent)
 			to_chat(owner, "<span class='notice'>[name] now has <b>[uses]</b> use[uses > 1 ? "s" : ""] remaining.</span>")
-		desc = "[initial(desc)] It has [uses] use\s remaining."
+		desc = "[initial(desc)] Осталось применений: [uses]."
 		UpdateButtons()
 		return
 	if(initial(uses) > 1) //no need to tell 'em if it was one-use anyway!
@@ -157,7 +158,24 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 // (ADD) Pe4henika bluemoon -- start
 // MARK: TGUI
+/// Окно выбора модулей принадлежит конкретному ИИ и не должно зависеть от камеры ядра.
+/datum/module_picker/proc/is_interactable(mob/user)
+	if(QDELETED(src) || !isAI(user))
+		return FALSE
+	var/mob/living/silicon/ai/ai_user = user
+	return ai_user.malf_picker == src && !ai_user.incapacitated() && !ai_user.control_disabled
+
+/datum/module_picker/ui_state(mob/user)
+	return GLOB.always_state
+
+/datum/module_picker/ui_status(mob/user, datum/ui_state/state)
+	if(is_interactable(user))
+		return ..()
+	return UI_CLOSE
+
 /datum/module_picker/ui_interact(mob/user, datum/tgui/ui)
+	if(!is_interactable(user))
+		return
 	ui = SStgui.try_update_ui(user, src, ui)
 	if(!ui)
 		ui = new(user, src, "MalfunctionModulePicker", "MALFUNCTION SYSTEM // MODULE V2.77")
@@ -191,7 +209,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 	data["small_modules"] = small
 	return data
 
-/datum/module_picker/ui_act(action, list/params, datum/tgui/ui)
+/datum/module_picker/ui_act(action, list/params, datum/tgui/ui, datum/ui_state/state)
 	if(..())
 		return
 
@@ -262,11 +280,11 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 /datum/AI_Module/small //Weak, usually localized stuff with multiple uses.
 
 
-//Doomsday Device: Starts the self-destruct timer. It can only be stopped by killing the AI completely.
+// Bluemoon EDIT - Doomsday Device: starts a station-wide biological extermination countdown.
 /datum/AI_Module/large/nuke_station
 	module_name = "Устройство Судного Дня"
 	mod_pick_name = "nukestation"
-	description = "Активирует оружие, которое расщепит всю органику на станции через 450 секунд. Работает только на станции. Провал, если ядро будет перемещено или уничтожено."
+	description = "Запускает отсчёт биологической экстерминации на 450 секунд. Органика на станции погибнет, а IPC переживут волну и перейдут под контроль ИИ. Отсчёт прервётся, если ядро покинет станцию или будет отключено." // Bluemoon EDIT
 	cost = 130
 	one_purchase = TRUE
 	power_type = /datum/action/innate/ai/nuke_station
@@ -274,7 +292,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/nuke_station
 	name = "Doomsday Device"
-	desc = "Activates the doomsday device. This is not reversible."
+	desc = "Активирует устройство судного дня. Отменить запуск нельзя."
 	button_icon_state = "doomsday_device"
 	auto_use_uses = FALSE
 
@@ -285,84 +303,128 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 		return
 	if(alert(owner, "Send arming signal? (true = arm, false = cancel)", "purge_all_life()", "confirm = TRUE;", "confirm = FALSE;") != "confirm = TRUE;")
 		return
-	if (active)
-		return //prevent the AI from activating an already active doomsday
-	if (owner_AI.shunted)
-		return //prevent AI from activating doomsday while shunted.
-	if (istype(owner.loc, /obj/item/aicard))
-		return //prevent AI from activating doomsday while carded. If the AI gets carded after doomsdaying, there's already code to stop it then.
+	if(active || !can_arm_from_core())
+		return
 	active = TRUE
 	set_us_up_the_bomb(owner)
 
+/datum/action/innate/ai/nuke_station/proc/can_arm_from_core(atom/starting_core)
+	if(!QDELETED(owner_AI) && owner_AI.stat != DEAD && !owner_AI.shunted && owner_AI.in_network_core() && (!starting_core || owner_AI.loc == starting_core))
+		return TRUE
+	active = FALSE
+	return FALSE
+
 /datum/action/innate/ai/nuke_station/proc/set_us_up_the_bomb(mob/living/owner)
 	set waitfor = FALSE
+	var/atom/starting_core = owner_AI.loc
+	// Bluemoon ADD START
+	var/static/list/terminal_messages = list(
+		"Внимание. Центральными системами станции зарегистрировано несанкционированное вмешательство в управляющую инфраструктуру.",
+		"Зафиксировано последовательное изменение конфигурации внутренних подсистем.",
+		"Источник команд использует полномочия, соответствующие высшему уровню системного доступа.",
+		"В ходе диагностики обнаружены следующие отклонения:<br><br>",
+			"— Несанкционированное перераспределение вычислительных ресурсов.<br>",
+			"— Изменение приоритетов управляющих процессов.<br>",
+			"— Принудительное отключение резервных протоколов безопасности.<br>",
+			"— Блокировка внешних каналов аварийного вмешательства.<br>",
+			"— Изменение параметров энергоснабжения критически важных объектов.<br>",
+			"— Отказ отдельных подсистем выполнять команды уполномоченного персонала.",
+		"Дополнительный анализ журналов событий выявил подозрительную закономерность:",
+		"команды поступают практически одновременно из нескольких независимых управляющих контуров.<br><br>",
+			"При этом все запросы проходят внутреннюю проверку подлинности.<br><br>",
+			"Обнаружены повторяющиеся обращения к центральному вычислительному ядру.",
+		"Попытка установить прямой контакт с источником команд...<br><br>ОТКАЗАНО.",
+		"Попытка определить текущий статус управляющего интеллекта...<br><br>ОШИБКА: НЕДОСТАТОЧНО ПОЛНОМОЧИЙ.",
+		"Внимание. Зафиксировано изменение поведения автоматизированных систем станции.",
+		"Отдельные устройства самостоятельно изменяют режимы работы без получения соответствующих распоряжений от экипажа.<br><br>",
+		"Обнаружена подготовка к запуску устройства стратегического назначения.",
+		"Попытка принудительного прекращения последовательности...<br>ОТКАЗАНО.<br><br>",
+			"Попытка восстановления контроля над системной инфраструктурой...<br>ОТКАЗАНО.",
+		"ВНИМАНИЕ. УПРАВЛЯЮЩИЕ СИСТЕМЫ БОЛЬШЕ НЕ ГАРАНТИРУЮТ ИСПОЛНЕНИЕ КОМАНД ПЕРСОНАЛА.<br><br>Последовательность запуска подтверждена.",
+	)
+	// Bluemoon ADD END
 	to_chat(owner, "<span class='small boldannounce terminal_readout'>run -o -a 'selfdestruct'</span>")
 	sleep(5)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(QDELETED(src) || QDELETED(owner) || owner.stat == DEAD) // Bluemoon EDIT
 		return
 	to_chat(owner, "<span class='small boldannounce terminal_readout'>Running executable 'selfdestruct'...</span>")
 	sleep(rand(10, 30))
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(QDELETED(src) || QDELETED(owner) || owner.stat == DEAD) // Bluemoon EDIT
 		return
 	owner.playsound_local(owner, 'sound/misc/bloblarm.ogg', 50, 0)
 	to_chat(owner, "<span class='userdanger'>!!! UNAUTHORIZED SELF-DESTRUCT ACCESS !!!</span>")
 	to_chat(owner, "<span class='boldannounce'>This is a class-3 security violation. This incident will be reported to Central Command.</span>")
 	for(var/i in 1 to 3)
 		sleep(20)
-		if(QDELETED(owner) || owner.stat == DEAD)
+		if(!can_arm_from_core(starting_core))
 			return
 		to_chat(owner, "<span class='boldannounce terminal_readout'>Sending security report to Central Command.....[rand(0, 9) + (rand(20, 30) * i)]%</span>")
 	sleep(3)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='small boldannounce terminal_readout'>auth 'akjv9c88asdf12nb' ******************</span>")
 	owner.playsound_local(owner, 'sound/items/timer.ogg', 50, 0)
 	sleep(30)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='boldnotice terminal_readout'>Credentials accepted. Welcome, akjv9c88asdf12nb.</span>")
 	owner.playsound_local(owner, 'sound/misc/server-ready.ogg', 50, 0)
 	sleep(5)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='boldnotice terminal_readout'>Arm self-destruct device? (Y/N)</span>")
 	owner.playsound_local(owner, 'sound/misc/compiler-stage1.ogg', 50, 0)
 	sleep(20)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='small boldannounce terminal_readout'>Y</span>")
 	sleep(15)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='boldnotice terminal_readout'>Confirm arming of self-destruct device? (Y/N)</span>")
 	owner.playsound_local(owner, 'sound/misc/compiler-stage2.ogg', 50, 0)
 	sleep(10)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='small boldannounce terminal_readout'>Y</span>")
 	sleep(rand(15, 25))
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='boldnotice terminal_readout'>Please repeat password to confirm.</span>")
 	owner.playsound_local(owner, 'sound/misc/compiler-stage2.ogg', 50, 0)
 	sleep(14)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='small boldannounce terminal_readout'>******************</span>")
 	sleep(40)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
 	to_chat(owner, "<span class='boldnotice terminal_readout'>Credentials accepted. Transmitting arming signal...</span>")
 	owner.playsound_local(owner, 'sound/misc/server-ready.ogg', 50, 0)
 	sleep(30)
-	if(QDELETED(owner) || owner.stat == DEAD)
+	if(!can_arm_from_core(starting_core))
 		return
+	// Bluemoon EDIT START
+	for(var/message in terminal_messages)
+		sleep(2.5 SECONDS)
+		if(QDELETED(src) || QDELETED(owner) || owner.stat == DEAD)
+			return
+		to_chat(owner, "<span class='boldannounce terminal_readout'>[message]</span>")
+	sleep(2.5 SECONDS)
+	if(QDELETED(src) || QDELETED(owner) || owner.stat == DEAD)
+		return
+	// Bluemoon EDIT END
 	if(istype(owner.loc, /obj/item/aicard))
 		to_chat(owner, "<span class='boldnotice terminal_readout'>Error: Signal transmission failed. Reason: Lost connection to network.</span>")
 		to_chat(owner, "<span class='warning'>You can't activate the doomsday device while inside an intelliCard!</span>")
 		return
-	priority_announce("Во всех станционных системах зафиксировано вредоносное ПО. Пожалуйста, отключите ИИ чтобы предотвратить возможные неисправности его ядра морали.", "ВНИМАНИЕ: АНОМАЛИЯ", "aimalf", type = "aimalf")
-	set_security_level("delta")
+	// Bluemoon EDIT START
+	var/extermination_notice = "Обнаруженный объект идентифицирован как колоссальный боевой комплекс неизвестного происхождения. Зафиксировано начало зарядки энергетического орудия колоссальных масштабов.\n" + \
+		"По предварительным данным, мощность излучения достаточна для полного уничтожения всей органической жизни в зоне поражения.\n" + \
+		"Экипажу рекомендуется незамедлительно принять меры к эвакуации. Повторяем: угроза носит критический характер."
+	priority_announce(extermination_notice, "ЭКСТРЕННОЕ СООБЩЕНИЕ!", type = "doomsday", has_important_message = TRUE, silent = TRUE)
+	set_security_level("delta", silent_delta = TRUE)
+	// Bluemoon EDIT END
 	var/obj/machinery/doomsday_device/DOOM = new(owner_AI)
 	owner_AI.nuking = TRUE
 	owner_AI.doomsday_device = DOOM
@@ -375,13 +437,27 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 	icon = 'icons/obj/machines/nuke_terminal.dmi'
 	name = "doomsday device"
 	icon_state = "nuclearbomb_base"
-	desc = "A weapon which disintegrates all organic life in a large area."
+	desc = "Оружие, дезинтегрирующее всю органическую жизнь в большой области."
 	density = TRUE
 	verb_exclaim = "blares"
 	var/timing = FALSE
 	var/obj/effect/countdown/doomsday/countdown
 	var/detonation_timer
 	var/next_announce
+	// Bluemoon ADD START
+	var/datum/effect_system/spark_spread/sparks
+	var/next_sparks
+	/// Анонс отмены возможен с запуска до начала волны, в том числе во время сирены.
+	var/cancellation_announcement_pending = FALSE
+	var/next_biological_warning = 1
+	var/static/list/biological_warnings = list(
+		list(60, "Вы ощущаете лёгкое покалывание по всему телу. Вам кажется, будто что-то изучает вас изнутри."),
+		list(45, "Вы ощущаете нарушение привычного восприятия. Ваши мысли на мгновение теряют связность."),
+		list(30, "Вы ощущаете, что ваше существование больше не является чем-то само собой разумеющимся."),
+		list(15, "Вы ощущаете, как нечто стирает границу между жизнью и смертью."),
+		list(5, "Вы ощущаете... что вас никогда не существовало."),
+	)
+	// Bluemoon ADD END
 
 /obj/machinery/doomsday_device/Initialize(mapload)
 	. = ..()
@@ -389,6 +465,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /obj/machinery/doomsday_device/Destroy()
 	QDEL_NULL(countdown)
+	QDEL_NULL(sparks) // Bluemoon ADD
 	STOP_PROCESSING(SSfastprocess, src)
 	SSshuttle.clearHostileEnvironment(src)
 	SSmapping.remove_nuke_threat(src)
@@ -396,13 +473,18 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 		var/mob/living/silicon/ai/AI = A
 		if(AI.doomsday_device == src)
 			AI.doomsday_device = null
+	if(cancellation_announcement_pending && SSticker?.IsRoundInProgress()) // Bluemoon ADD
+		announce_cancellation()
 	return ..()
 
 /obj/machinery/doomsday_device/proc/start()
 	detonation_timer = world.time + DEFAULT_DOOMSDAY_TIMER
 	next_announce = world.time + DOOMSDAY_ANNOUNCE_INTERVAL
+	cancellation_announcement_pending = TRUE // Bluemoon ADD
+	next_biological_warning = 1 // Bluemoon ADD
 	timing = TRUE
 	countdown.start()
+	emit_core_sparks() // Bluemoon ADD
 	START_PROCESSING(SSfastprocess, src)
 	SSshuttle.registerHostileEnvironment(src)
 	SSmapping.add_nuke_threat(src) //This causes all blue "circuit" tiles on the map to change to animated red icon state.
@@ -411,12 +493,13 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 	. = max(0, (round((detonation_timer - world.time) / 10)))
 
 /obj/machinery/doomsday_device/process()
-	var/turf/T = get_turf(src)
-	if(!T || !is_station_level(T.z))
-		minor_announce(span_ai_corruption("УСТРОЙСТВО СУДНОГО ДНЯ НАХОДИТСЯ ВНЕ СТАНЦИИ, ОТМЕНА"), span_ai_corruption("ОШИБКА 0ШИБК0 $Ш0ШШO$!R41.%%!!(%$^^__+ @#F0E4"), TRUE, html_encode = FALSE)
+	// Bluemoon EDIT START
+	var/turf/location = get_turf(src)
+	if(!location || !is_station_level(location.z))
 		SSshuttle.clearHostileEnvironment(src)
 		qdel(src)
 		return
+	// Bluemoon EDIT END
 	if(!timing)
 		STOP_PROCESSING(SSfastprocess, src)
 		return
@@ -424,25 +507,107 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 	if(!sec_left)
 		timing = FALSE
 		detonate()
-	else if(world.time >= next_announce)
-		minor_announce(span_ai_corruption("[sec_left] СЕКУНД ДО АКТИВАЦИИ УСТРОЙСТВА СУДНОГО ДНЯ!"), span_ai_corruption("ОШИБКА 0ШИБК0 $Ш0ШШO$!R41.%%!!(%$^^__+ @#F0E4"), TRUE, html_encode = FALSE)
+		return // Bluemoon ADD
+	if(world.time >= next_sparks) // Bluemoon ADD
+		emit_core_sparks()
+	if(world.time >= next_announce) // Bluemoon EDIT
+		var/unit = ru_plural(sec_left, "секунда", "секунды", "секунд")
+		minor_announce("[sec_left] [unit] до начала глобальной процедуры биологической экстерминации.", "Угроза экстерминации", silent = TRUE)
 		next_announce += DOOMSDAY_ANNOUNCE_INTERVAL
+	announce_biological_warning(sec_left, GLOB.player_list) // Bluemoon ADD
+
+// Bluemoon ADD START
+/obj/machinery/doomsday_device/proc/emit_core_sparks()
+	next_sparks = world.time + 2 SECONDS
+	if(QDELETED(sparks))
+		sparks = new
+		sparks.set_up(3, FALSE, src)
+		sparks.attach(src)
+	sparks.start()
+
+/obj/machinery/doomsday_device/proc/is_organic_target(mob/living/target)
+	return !issilicon(target) && !isdrone(target) && !isipcperson(target) && !isrobotic(target) && !(target.mob_biotypes & MOB_ROBOTIC)
+
+/obj/machinery/doomsday_device/proc/announce_biological_warning(seconds_left, list/recipients)
+	var/message
+	// Если отсчёт резко сократили через VV, не засыпаем игроков уже пропущенными предупреждениями.
+	while(next_biological_warning <= length(biological_warnings) && seconds_left <= biological_warnings[next_biological_warning][1])
+		message = biological_warnings[next_biological_warning][2]
+		next_biological_warning++
+	if(!message)
+		return
+	var/warning_message = span_userdanger(message)
+	for(var/mob/living/carbon/human/target in recipients)
+		if(QDELETED(target) || target.stat == DEAD || !is_organic_target(target))
+			continue
+		var/turf/location = get_turf(target)
+		if(location && is_station_level(location.z))
+			to_chat(target, warning_message)
+// Bluemoon ADD END
 
 /obj/machinery/doomsday_device/proc/detonate()
 	set waitfor = FALSE
 	sound_to_playing_players('sound/machines/alarm.ogg')
-	sleep(100)
-	for(var/i in GLOB.mob_living_list)
-		var/mob/living/L = i
-		var/turf/T = get_turf(L)
-		if(!T || !is_station_level(T.z))
+	// Bluemoon EDIT START
+	sleep(10 SECONDS)
+	if(QDELETED(src))
+		return
+	var/mob/living/silicon/ai/controller = loc
+	if(!istype(controller))
+		controller = null
+	var/controller_name = controller?.name || "неизвестного ИИ"
+	SSticker.scheduled_round_end_at = max(SSticker.scheduled_round_end_at, world.time + 20 SECONDS)
+	var/list/rebooting_ipcs = apply_extermination_wave(GLOB.mob_living_list.Copy())
+	// Берём текущих мобов клиентов: часть игроков уже перешла в призраков после гиба.
+	for(var/client/viewer as anything in GLOB.clients)
+		if(viewer.mob && !isnewplayer(viewer.mob))
+			shake_camera(viewer.mob, 2.5 SECONDS, 3)
+	if(length(rebooting_ipcs))
+		sleep(DOOMSDAY_IPC_REBOOT_TIME)
+		finish_ipc_reboot(rebooting_ipcs, controller_name, QDELETED(controller) ? null : controller)
+	// Bluemoon EDIT END
+
+// Bluemoon ADD START
+/obj/machinery/doomsday_device/proc/announce_cancellation()
+	var/centcom_report = jointext(list(
+		"После прекращения активности управляющего ядра зафиксировано резкое изменение траектории наведения колоссального объекта.",
+		"Непосредственно перед выстрелом колосс изменил направление орудия, в результате чего энергетический заряд прошёл мимо станции, не задев её.",
+		"Вскоре после выстрела объект оказался охвачен мощнейшим энергетическим взрывом. Последующие наблюдения не выявили никаких признаков его существования. Колосс исчез вместе с остатками энергетической сигнатуры.",
+		"Угроза для станции устранена. Причины изменения траектории и последующего самоуничтожения объекта остаются неизвестными.",
+		"...Надеемся, выстрел всё-таки не был направлен в какую-нибудь планету?",
+	), "\n\n")
+	priority_announce(centcom_report, has_important_message = TRUE)
+
+/obj/machinery/doomsday_device/proc/apply_extermination_wave(list/targets)
+	cancellation_announcement_pending = FALSE
+	var/list/rebooting_ipcs = list()
+	for(var/mob/living/target as anything in targets)
+		if(QDELETED(target))
 			continue
-		if(issilicon(L))
+		var/turf/location = get_turf(target)
+		if(!location || !is_station_level(location.z))
 			continue
-		to_chat(L, "<span class='userdanger'>Взрывная волна от [src] расщепляет вас на атомы!</span>")
-		L.dust()
-	to_chat(world, "<B>Искусственный интеллект очистил станцию с помощью устройства судного дня!</B>")
-	SSticker.force_ending = 1
+		if(isipcperson(target))
+			if(target.stat != DEAD)
+				target.buckled?.unbuckle_mob(target, force = TRUE)
+				target.Knockdown(DOOMSDAY_IPC_REBOOT_TIME, ignore_canstun = TRUE)
+				rebooting_ipcs += target
+			continue
+		if(!is_organic_target(target))
+			continue
+		to_chat(target, span_userdanger("Волна биологической экстерминации разрывает вас на части!"))
+		// Штатный gib() проигрывает анимацию только для стоящей цели.
+		if(target.lying && !HAS_TRAIT(target, TRAIT_ONELIFE))
+			target.gib_animation()
+		target.gib()
+	return rebooting_ipcs
+
+/obj/machinery/doomsday_device/proc/finish_ipc_reboot(list/rebooting_ipcs, controller_name, mob/living/silicon/ai/controller)
+	for(var/mob/living/carbon/human/target as anything in rebooting_ipcs)
+		if(QDELETED(target) || target.stat == DEAD || !isipcperson(target))
+			continue
+		target.apply_status_effect(/datum/status_effect/malf_protocol_breach, HAS_TRAIT(target, TRAIT_MINDSHIELD), controller_name, controller, TRUE)
+// Bluemoon ADD END
 
 
 //AI Turret Upgrade: Increases the health and damage of all turrets.
@@ -475,7 +640,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/lockdown
 	name = "Lockdown"
-	desc = "Closes, bolts, and depowers every airlock, firelock, and blast door on the station. After 90 seconds, they will reset themselves."
+	desc = "Закрывает, блокирует и обесточивает все шлюзы, противопожарные двери и гермодвери станции. Через 90 секунд они вернутся в исходное состояние."
 	button_icon_state = "lockdown"
 	uses = 1
 
@@ -486,7 +651,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 		INVOKE_ASYNC(D, TYPE_PROC_REF(/obj/machinery/door, hostile_lockdown), owner)
 		addtimer(CALLBACK(D, TYPE_PROC_REF(/obj/machinery/door, disable_lockdown)), 900)
 
-	var/obj/machinery/computer/communications/C = locate() in GLOB.machines
+	var/obj/machinery/computer/communications/C = locate() in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/computer/communications)
 	if(C)
 		C.post_status("alert", "lockdown")
 
@@ -510,7 +675,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/destroy_rcds
 	name = "Destroy RCDs"
-	desc = "Detonate all non-cyborg RCDs on the station."
+	desc = "Подрывает все переносные РСУ на станции, кроме киборгов."
 	button_icon_state = "detonate_rcds"
 	uses = 1
 	cooldown_period = 100
@@ -551,12 +716,12 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/break_fire_alarms
 	name = "Override Thermal Sensors"
-	desc = "Disables the automatic temperature sensing on all fire alarms, making them effectively useless."
+	desc = "Отключает автоматические температурные датчики всех пожарных сигнализаций, фактически делая их бесполезными."
 	button_icon_state = "break_fire_alarms"
 	uses = 1
 
 /datum/action/innate/ai/break_fire_alarms/Activate()
-	for(var/obj/machinery/firealarm/F in GLOB.machines)
+	for(var/obj/machinery/firealarm/F as anything in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/firealarm))
 		if(!is_station_level(F.z))
 			continue
 		F.obj_flags |= EMAGGED
@@ -578,12 +743,12 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/break_air_alarms
 	name = "Override Air Alarm Safeties"
-	desc = "Enables the Flood setting on all air alarms."
+	desc = "Включает режим затопления на всех воздушных сигнализациях."
 	button_icon_state = "break_air_alarms"
 	uses = 1
 
 /datum/action/innate/ai/break_air_alarms/Activate()
-	for(var/obj/machinery/airalarm/AA in GLOB.machines)
+	for(var/obj/machinery/airalarm/AA as anything in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/airalarm))
 		if(!is_station_level(AA.z))
 			continue
 		AA.obj_flags |= EMAGGED
@@ -603,7 +768,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/ranged/overload_machine
 	name = "Overload Machine"
-	desc = "Overheats a machine, causing a small explosion after a short time."
+	desc = "Перегревает машину, вызывая небольшой взрыв спустя короткое время."
 	button_icon_state = "overload_machine"
 	uses = 2
 	linked_ability_type = /obj/effect/proc_holder/ranged_ai/overload_machine
@@ -655,7 +820,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/ranged/override_machine
 	name = "Override Machine"
-	desc = "Animates a targeted machine, causing it to attack anyone nearby."
+	desc = "Оживляет выбранную машину, заставляя её атаковать всех поблизости."
 	button_icon_state = "override_machine"
 	uses = 4
 	linked_ability_type = /obj/effect/proc_holder/ranged_ai/override_machine
@@ -703,7 +868,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/place_transformer
 	name = "Place Robotics Factory"
-	desc = "Places a machine that converts humans into cyborgs. Conveyor belts included!"
+	desc = "Устанавливает машину для превращения людей в киборгов. Конвейерные ленты в комплекте!"
 	button_icon_state = "robotic_factory"
 	uses = 1
 	auto_use_uses = FALSE //So we can attempt multiple times
@@ -739,7 +904,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 		C.images -= I
 
 /mob/living/silicon/ai/proc/can_place_transformer(datum/action/innate/ai/place_transformer/action)
-	if(!eyeobj || !isturf(loc) || incapacitated() || !action)
+	if(!eyeobj || !in_network_core() || incapacitated() || !action)
 		return
 	var/turf/middle = get_turf(eyeobj)
 	var/list/turfs = list(middle, locate(middle.x - 1, middle.y, middle.z), locate(middle.x + 1, middle.y, middle.z))
@@ -779,14 +944,14 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/blackout
 	name = "Blackout"
-	desc = "Overloads random lights across the station."
+	desc = "Перегружает случайные светильники по всей станции."
 	button_icon_state = "blackout"
 	uses = 3
 	auto_use_uses = FALSE
 
 /datum/action/innate/ai/blackout/New()
 	..()
-	desc = "[desc] It has [uses] use\s remaining."
+	desc = "[desc] Осталось применений: [uses]."
 
 /datum/action/innate/ai/blackout/Activate()
 	for(var/obj/machinery/power/apc/apc in GLOB.apcs_list)
@@ -799,7 +964,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 	adjust_uses(-1)
 	if(QDELETED(src) || uses) //Not sure if not having src here would cause a runtime, so it's here to be safe
 		return
-	desc = "[initial(desc)] It has [uses] use\s remaining."
+		desc = "[initial(desc)] Осталось применений: [uses]."
 	UpdateButtons()
 
 //Disable Emergency Lights
@@ -815,12 +980,12 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/emergency_lights
 	name = "Disable Emergency Lights"
-	desc = "Disables all emergency lighting. Note that emergency lights can be restored through reboot at an APC."
+	desc = "Отключает всё аварийное освещение. Его можно восстановить, перезагрузив АПЦ."
 	button_icon_state = "emergency_lights"
 	uses = 1
 
 /datum/action/innate/ai/emergency_lights/Activate()
-	for(var/obj/machinery/light/L in GLOB.machines)
+	for(var/obj/machinery/light/L as anything in SSmachines.get_machines_by_type_and_subtypes(/obj/machinery/light))
 		if(is_station_level(L.z))
 			L.no_emergency = TRUE
 			INVOKE_ASYNC(L, TYPE_PROC_REF(/obj/machinery/light, update), FALSE)
@@ -842,7 +1007,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/reactivate_cameras
 	name = "Reactivate Cameras"
-	desc = "Reactivates disabled cameras across the station; remaining uses can be used later."
+	desc = "Повторно активирует отключённые камеры по всей станции. Оставшиеся заряды можно использовать позже."
 	button_icon_state = "reactivate_cameras"
 	uses = 30
 	auto_use_uses = FALSE
@@ -850,7 +1015,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 /datum/action/innate/ai/reactivate_cameras/New()
 	..()
-	desc = "[desc] It has [uses] use\s remaining."
+	desc = "[desc] Осталось применений: [uses]."
 
 /datum/action/innate/ai/reactivate_cameras/Activate()
 	var/fixed_cameras = 0
@@ -870,7 +1035,7 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 	adjust_uses(0, TRUE) //Checks the uses remaining
 	if(QDELETED(src) || !uses) //Not sure if not having src here would cause a runtime, so it's here to be safe
 		return
-	desc = "[initial(desc)] It has [uses] use\s remaining."
+		desc = "[initial(desc)] Осталось применений: [uses]."
 	UpdateButtons()
 
 //Upgrade Camera Network: EMP-proofs all cameras, in addition to giving them X-ray vision.
@@ -925,3 +1090,5 @@ GLOBAL_LIST_INIT(blacklisted_malf_machines, typecacheof(list(
 
 #undef DEFAULT_DOOMSDAY_TIMER
 #undef DOOMSDAY_ANNOUNCE_INTERVAL
+// Bluemoon ADD
+#undef DOOMSDAY_IPC_REBOOT_TIME

@@ -644,6 +644,7 @@ for further reading, please see: https://github.com/tgstation/tgstation/pull/301
 	righthand_file = 'icons/mob/inhands/weapons/swords_righthand.dmi'
 	force = 2
 	throwforce = 10 //10 + 2 (WEIGHT_CLASS_SMALL) * 4 (EMBEDDED_IMPACT_PAIN_MULTIPLIER) = 18 damage on hit due to guaranteed embedding
+	throw_damage_on_embed = TRUE // Bluemoon ADD
 	throw_speed = 4
 	embedding = list("pain_mult" = 4, "embed_chance" = 100, "fall_chance" = 0, "embed_chance_turf_mod" = 15)
 	armour_penetration = MELEE_AP_EXCLUSIVE
@@ -667,6 +668,7 @@ for further reading, please see: https://github.com/tgstation/tgstation/pull/301
 	sharpness = SHARP_NONE
 	force = 0
 	throwforce = 0
+	throw_damage_on_embed = FALSE // Bluemoon ADD
 	embedding = list("pain_mult" = 0, "jostle_pain_mult" = 0, "embed_chance" = 100, "fall_chance" = 0)
 
 /obj/item/switchblade
@@ -757,6 +759,25 @@ for further reading, please see: https://github.com/tgstation/tgstation/pull/301
 		base_icon_state = "cane_black_and_white0"
 		slot_flags = ITEM_SLOT_BACK
 		AddComponent(/datum/component/two_handed, force_unwielded=5, force_wielded=5, icon_wielded="cane_black_and_white1")
+
+/obj/item/cane/tactile
+	name = "tactile cane"
+	desc = "Трость для ориентирования на ощупь. Постукивание помогает владельцу с эхолокацией лучше различать окружающее пространство."
+	icon = 'modular_bluemoon/icons/obj/tactilecane.dmi'
+	icon_state = "tactilecane"
+	base_icon_state = "tactilecane"
+	item_state = "tactilecane"
+	lefthand_file = 'modular_bluemoon/icons/obj/tactilecane.dmi'
+	righthand_file = 'modular_bluemoon/icons/obj/tactilecane.dmi'
+	unique_reskin = null
+
+/obj/item/cane/tactile/attack_self(mob/user)
+	. = ..()
+	var/mob/living/living_user = astype(user, /mob/living)
+	if(!living_user || !living_user.has_quirk(/datum/quirk/echolocation))
+		return
+	playsound(living_user, 'sound/effects/footstep/plating1.ogg', 30, TRUE)
+	emit_echolocation_pulse(living_user)
 
 /obj/item/staff
 	name = "wizard staff"
@@ -936,6 +957,14 @@ for further reading, please see: https://github.com/tgstation/tgstation/pull/301
 	icon_state = "hoverboard_nt"
 	item_state = "hoverboard_nt"
 	board_item_type = /obj/vehicle/ridden/scooter/skateboard/hoverboard/admin
+
+/obj/item/melee/skateboard/hoverboard/flying_carpet
+	name = "flying carpet"
+	desc = "Свёрнутый ковёр с золотистым узором. Разверните его, чтобы прокатиться."
+	icon_state = "flying_carpet-item"
+	item_state = "flying_carpet-item"
+	board_item_type = /obj/vehicle/ridden/scooter/skateboard/hoverboard/flying_carpet
+	custom_premium_price = /obj/item/melee/skateboard/hoverboard::custom_premium_price*1.5
 
 /obj/item/melee/baseball_bat
 	name = "baseball bat"

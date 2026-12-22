@@ -109,6 +109,7 @@ GLOBAL_LIST_INIT(blacklisted_automated_baseturfs, typecacheof(list(
 	var/old_starlight_flags = lighting_flags & (TURF_STARLIGHT_QUEUED | TURF_STARLIT)
 	var/old_shadow_weight = shadow_weight_sum
 	var/old_dynamic_lumcount = dynamic_lumcount
+	var/old_rcd_memory = rcd_memory
 
 	var/old_exl = explosion_level
 	var/old_exi = explosion_id
@@ -160,6 +161,7 @@ GLOBAL_LIST_INIT(blacklisted_automated_baseturfs, typecacheof(list(
 		W.AfterChange(flags)
 
 	W.blueprint_data = old_bp
+	W.rcd_memory = old_rcd_memory
 
 	//LIQUIDS ADD - move liquids to the new turf
 	if(old_liquids)
@@ -184,6 +186,7 @@ GLOBAL_LIST_INIT(blacklisted_automated_baseturfs, typecacheof(list(
 					old_liquids.remove_turf(src)
 				else
 					qdel(old_liquids, TRUE)
+	W.update_liquid_immersion()
 
 	// dynamic_lumcount переносится безусловно (не только при SSlighting.initialized):
 	// оверлейный свет живёт поверх корнер-системы и может гореть до её инициализации.
@@ -275,6 +278,8 @@ GLOBAL_LIST_INIT(blacklisted_automated_baseturfs, typecacheof(list(
 /turf/proc/ScrapeAway(amount=1, flags)
 	if(!amount)
 		return
+	if(in_virtual_safe_zone(src))
+		return src
 	if(length(baseturfs))
 		var/list/new_baseturfs = baseturfs.Copy()
 		var/turf_type = new_baseturfs[max(1, new_baseturfs.len - amount + 1)]

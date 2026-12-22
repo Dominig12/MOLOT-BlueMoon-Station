@@ -22,6 +22,8 @@
 	и хирургическими инструментами.</div>"
 	. += "<div style='margin-top:4px;'>• <b>[span_red("Штурмовик")]</b> – специалист по убийству всего движущегося; с двумя пистолетами, отлаженных под огонь \
 	по-македонски, набором метательных ножей и подсумком с медикаментами.</div>"
+	. += "<div style='margin-top:4px;'>• <b>[span_blueteamradio("Снайпер")]</b> – прикрывает эскадрон на дальних дистанциях. \
+	Получает винтовку MCR-01 Lance с прицелом, запасную ячейку Advanced и бинокль.</div>"
 
 /obj/item/vanguard_voucher_suit
 	name = "vanguard suit voucher"
@@ -92,8 +94,9 @@
 		new /datum/data/mining_equipment("Spare Proton cutter",			/obj/item/melee/sabre/proton_cutter,								5000,	"Melee"),
 
 		// ============ БРОНЯ, СКАФАНДРЫ, ЗАЩИТНОЕ СНАРЯЖЕНИЕ ============
-		new /datum/data/mining_equipment("Combined armor kit",				/obj/item/armorkit/vanguard/vest,								750,	"Armor"),
-		new /datum/data/mining_equipment("Combined headgear kit",			/obj/item/armorkit/vanguard/helmet,								750,	"Armor"),
+		new /datum/data/mining_equipment("Combined armor kit",				/obj/item/armorkit/vanguard/vest,								1500,	"Armor"),
+		new /datum/data/mining_equipment("Combined headgear kit",			/obj/item/armorkit/vanguard/helmet,								1500,	"Armor"),
+		new /datum/data/mining_equipment("Combined uniform kit",			/obj/item/armorkit/vanguard/uniform,							2500,	"Armor"),
 		new /datum/data/mining_equipment("Jetpack upgrade",					/obj/item/tank/jetpack/suit,									1000,	"Armor"),
 		new /datum/data/mining_equipment("Jump boots",						/obj/item/clothing/shoes/bhop,									1250,	"Armor"),
 		new /datum/data/mining_equipment("Vanguard armor voucher",			/obj/item/vanguard_voucher_suit,								1500,	"Armor"),
@@ -183,7 +186,8 @@
 	var/items = list(
 		"Гренадёр" = image(icon = 'modular_bluemoon/icons/obj/guns/energy.dmi', icon_state = "flashgun"),
 		"Фельдшер" = image(icon = 'icons/obj/stack_objects.dmi', icon_state = "cms"),
-		"Штурмовик" = image(icon = 'modular_bluemoon/icons/obj/guns/projectile.dmi', icon_state = "sauer")
+		"Штурмовик" = image(icon = 'modular_bluemoon/icons/obj/guns/projectile.dmi', icon_state = "sauer"),
+		"Снайпер" = image(icon = 'modular_bluemoon/code/modules/microfusion/icons/microfusion_gun40x32.dmi', icon_state = "mcr01"),
 	)
 	var/selection = show_radial_menu(redeemer, src, items, require_near = TRUE, tooltips = TRUE)
 	if(!selection || !Adjacent(redeemer) || QDELETED(voucher) || voucher.loc != redeemer)
@@ -215,6 +219,9 @@
 			new /obj/item/clothing/glasses/night(drop_location)
 			new /obj/item/clothing/gloves/color/black(drop_location)
 			new /obj/item/card_sticker/vanguard/shocktrooper(drop_location)
+		if("Снайпер")
+			new /obj/item/storage/secure/briefcase/vanguard/sniper(drop_location)
+			new /obj/item/card_sticker/vanguard/sniper(drop_location)
 	playsound(src, 'sound/machines/machine_vend.ogg', 50, TRUE, extrarange = -3)
 	SSblackbox.record_feedback("tally", "vanguard_voucher_redeemed", 1, selection)
 	qdel(voucher)

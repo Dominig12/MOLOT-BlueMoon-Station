@@ -39,7 +39,10 @@ interface GeneralData {
   hideCkey: boolean;
   customBloodColor: boolean;
   bloodColor: string;
+  bloodType: string;
+  canSelectBloodType: boolean;
   hardsuitWithTail: boolean;
+  rigHardlightLayers: string[];
   secDept: string;
   aiCoreDisplay: string;
   pdaColor: string;
@@ -58,6 +61,8 @@ interface GeneralData {
 }
 
 interface GeneralOptions {
+  rigHardlightOptions: Record<string, string>;
+  bloodTypes: { label: string; value: string; description: string }[];
   securityDepts: string[];
   aiCoreScreens: string[];
   pdaStyles: string[];
@@ -190,6 +195,8 @@ export const GeneralTab = () => {
 
   const values = appearance?.values || {};
   const field = (key: string) => renderFeatureField(fields, values, key);
+  const bloodTypes = options.bloodTypes || [];
+  const bloodType = bloodTypes.find((option) => option.value === general.bloodType);
 
   const antag = appearance?.antagOptIn;
   const currentLevel = asArray(antag?.levels).find(
@@ -229,6 +236,28 @@ export const GeneralTab = () => {
             value={general.hideCkey}
             action="toggle_hide_ckey"
           />
+          {general.canSelectBloodType ? (
+            <>
+              <SelectRow
+                label="Группа крови"
+                tooltip={bloodTypes
+                  .map((option) => `${option.label}: ${option.description}`)
+                  .join('\n')}
+                value={general.bloodType}
+                options={bloodTypes}
+                action="set_blood_type"
+              />
+              {bloodType && (
+                <Box color="label" mb={1}>
+                  {bloodType.description}
+                </Box>
+              )}
+            </>
+          ) : (
+            <FieldRow label="Группа крови">
+              <Box color="label">У этого вида нельзя выбрать группу крови.</Box>
+            </FieldRow>
+          )}
           <ToggleRow
             label="Свой цвет крови"
             value={general.customBloodColor}
@@ -241,12 +270,6 @@ export const GeneralTab = () => {
               action="set_blood_color"
             />
           )}
-          <ToggleRow
-            label="Скафандры имеют хвост"
-            tooltip="Хвост остаётся виден поверх надетого скафандра."
-            value={general.hardsuitWithTail}
-            action="toggle_hardsuit_with_tail"
-          />
         </SettingsSection>
 
         <SettingsSection title="Профессии" icon="briefcase">
@@ -341,6 +364,31 @@ export const GeneralTab = () => {
         </SettingsSection>
 
         <SettingsSection title="Одежда и снаряжение" icon="tshirt">
+          <ToggleRow
+            label="Скафандры имеют хвост"
+            tooltip="В открытом RIG виден собственный хвост, в закрытом — хвост костюма, если он предусмотрен. Голограмма хвоста заменяет его."
+            value={general.hardsuitWithTail}
+            action="toggle_hardsuit_with_tail"
+          />
+          <div data-search-label="Голограммы Hardlight">
+            <Collapsible
+              title={`Голограммы Hardlight (${general.rigHardlightLayers.length})`}
+            >
+              <Box color="label" mb={1}>
+                Выбор применяется при первом надевании каждого RIG, CBRN или MOPP
+                за раунд. Голограммы видны только с родным шлемом или капюшоном.
+              </Box>
+              {Object.entries(options.rigHardlightOptions || {}).map(([key, label]) => (
+                <Button.Checkbox
+                  key={key}
+                  checked={general.rigHardlightLayers.includes(key)}
+                  onClick={() => act('toggle_rig_hardlight_layer', { key })}
+                >
+                  {label}
+                </Button.Checkbox>
+              ))}
+            </Collapsible>
+          </div>
           {field('backbag')}
           {field('uplink_spawn_loc')}
           <SelectRow
