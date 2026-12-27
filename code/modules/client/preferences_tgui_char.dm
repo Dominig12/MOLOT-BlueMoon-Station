@@ -752,8 +752,9 @@
 		prefs.split_eye_colors = TRUE
 	if(length(species.allowed_limb_ids) && (!prefs.chosen_limb_id || !(prefs.chosen_limb_id in species.allowed_limb_ids)))
 		prefs.chosen_limb_id = species.limbs_id || species.id
-	data["hasPuddleSlime"] = (species.type == /datum/species/jelly/roundstartslime)
+	data["hasPuddleSlime"] = istype(species, /datum/species/jelly)
 	data["puddleSlime"] = !!prefs.features["puddle_slime_fea"]
+	data["slimeIndependentHair"] = isnull(prefs.features["slime_independent_hair"]) ? TRUE : !!prefs.features["slime_independent_hair"]
 	data["hasScars"] = (HAS_FLESH in species.species_traits) || (HAS_BONE in species.species_traits)
 	data["jumpsuitStyle"] = prefs.jumpsuit_style
 	data["jumpsuitStyles"] = list(PREF_SUIT = "Комбинезон", PREF_SKIRT = "Юбка")
@@ -4889,6 +4890,13 @@
 			to_chat(usr, "<span class='notice'>All scar slots cleared. Please save character to confirm.</span>")
 			for(var/scar_slot in 1 to 5)
 				prefs.scars_list["[scar_slot]"] = ""
+			return TRUE
+
+		if("set_slime_independent_hair")
+			if(!istype(prefs.pref_species, /datum/species/jelly) || !(params["value"] in list(TRUE, FALSE)))
+				return FALSE
+			prefs.features["slime_independent_hair"] = params["value"]
+			preview_dirty = TRUE
 			return TRUE
 
 		if("set_puddle_slime")
