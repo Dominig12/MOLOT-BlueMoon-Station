@@ -221,12 +221,12 @@
 	TEST_ASSERT(!isnull(whisper.message.color), "обычный шёпот потерял прозрачность")
 	qdel(prefs)
 
-/// Прозрачность шёпота, грусти и приглушённой речи переживает появление: alpha образа и прозрачность матрицы - одно значение.
+// Прозрачность речи и полутонов переживает появление с учётом обоих множителей.
 /datum/unit_test/runechat_fx_alpha_kept
 
 /datum/unit_test/runechat_fx_alpha_kept/Run()
 	var/datum/preferences/prefs = new
-	var/list/expected = list(SPAN_WHISPER = 0.7, SPAN_SAD = 0.85, SPAN_MUFFLED = 0.85)
+	var/list/expected = list(SPAN_WHISPER = 0.7, SPAN_SAD = 0.85, SPAN_MUFFLED = 0.85, SPAN_MONOTONE = 1)
 	for(var/fx in expected)
 		for(var/mode in RUNECHAT_ANIM_NONE to RUNECHAT_ANIM_FLASH)
 			var/datum/chatmessage/fx_probe/probe = new(list(fx))
@@ -234,8 +234,9 @@
 			probe.message.alpha = 0
 			probe.run_animations(mode, prefs, 5 SECONDS, "<span class='center maptext'>текст</span>")
 			var/want = round(255 * expected[fx])
-			TEST_ASSERT(abs(probe.message.alpha - want) <= 1, "[fx] при появлении [mode] проявился до [probe.message.alpha] вместо [want]")
 			var/list/settled = probe.message.color
+			var/effective_alpha = probe.message.alpha * (islist(settled) ? settled[16] : 1)
+			TEST_ASSERT(abs(effective_alpha - want) <= 1, "[fx] при появлении [mode] проявился до [effective_alpha] вместо [want]")
 			var/list/tint = probe.speech_fx_tint(fx)
 			TEST_ASSERT(islist(settled) && abs(settled[1] - tint[1]) < 0.01 && abs(settled[16] - expected[fx]) < 0.01,
 				"[fx] при появлении [mode] пришёл к цвету [json_encode(settled)]")
@@ -254,7 +255,9 @@
 		whispered.message.alpha = 0
 		whispered.run_animations(RUNECHAT_ANIM_RISE, prefs, 5 SECONDS, "текст")
 		TEST_ASSERT_EQUAL(whispered.speech_fx, fx, "в шёпоте не выбран эффект [fx]")
-		TEST_ASSERT(abs(whispered.message.alpha - whisper_alpha) <= 1, "шёпот с [fx] проявился до [whispered.message.alpha] вместо [whisper_alpha]")
+		var/list/settled = whispered.message.color
+		var/effective_alpha = whispered.message.alpha * (islist(settled) ? settled[16] : 1)
+		TEST_ASSERT(abs(effective_alpha - whisper_alpha) <= 1, "шёпот с [fx] проявился до [effective_alpha] вместо [whisper_alpha]")
 		var/rest = LAZYACCESS(whispered.anim_trace, "fx_rest_alpha")
 		TEST_ASSERT(isnum(rest) && abs(rest - CHAT_MESSAGE_WHISPER_ALPHA) < 0.01, "петля [fx] в шёпоте возвращается к прозрачности [rest]")
 	qdel(prefs)
